@@ -343,7 +343,7 @@ class CreateSessionTests(ApiBase):
         self.assertEqual(self.docs.calls, [('ou_A', '日历描述')])
 
     def test_partial_document_material_is_marked_partial(self):
-        self.docs.documents = [{'kind': 'wiki', 'title': '知识库', 'url': 'https://x/wiki/a',
+        self.docs.documents = [{'kind': 'docx', 'title': '', 'url': 'https://x/docx/a',
                                 'text': '正文', 'truncated': False}]
         self.docs.partial = True
         status, body = self.join(key='docs-partial')

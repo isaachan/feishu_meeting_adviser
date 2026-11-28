@@ -103,7 +103,7 @@ class SessionLifecycleTests(Base):
         self.assertEqual(snapshot['meeting_context']['documents'], documents)
 
     def test_documents_can_mark_material_partial_and_change_version(self):
-        documents = [{'kind': 'wiki', 'title': '知识库', 'url': 'https://x/wiki/a',
+        documents = [{'kind': 'docx', 'title': '', 'url': 'https://x/docx/a',
                       'text': '正文', 'truncated': True}]
         session = self.create(documents=documents, material_state='partial')
         self.assertEqual(self.store.materials(session['session_id'])['state'], 'partial')

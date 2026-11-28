@@ -4,13 +4,12 @@ import json
 import unittest
 from urllib import error
 
-from advisor.feishu_docs import (DOCX_RAW_PATH, WIKI_NODE_PATH, FeishuDocsFetcher,
-                                 extract_doc_refs)
+from advisor.feishu_docs import DOCX_RAW_PATH, FeishuDocsFetcher, extract_doc_refs
 
 DOCX_A = 'doxcnAAAAAAAAAAAA'
 DOCX_B = 'doxcnBBBBBBBBBBBB'
 WIKI_A = 'wikcnCCCCCCCCCCCC'
-DOCX_SCOPES = ('docx:document:readonly', 'wiki:wiki:readonly')
+DOCX_SCOPES = ('docx:document:readonly',)
 
 
 class FakeAuth:
@@ -72,15 +71,16 @@ def docx_path(token):
 
 
 class ExtractTests(unittest.TestCase):
-    def test_extracts_docx_and_wiki_once_in_order(self):
+    def test_extracts_docx_once_in_order_and_ignores_wiki(self):
         description = (
             f'参考 https://nio.feishu.cn/docx/{DOCX_A}?from=calendar 和 '
-            f'https://nio.feishu.cn/wiki/{WIKI_A}。重复 '
+            f'https://nio.feishu.cn/docx/{DOCX_B}。重复 '
             f'https://nio.feishu.cn/docx/{DOCX_A}，忽略 '
+            f'https://nio.feishu.cn/wiki/{WIKI_A} 和 '
             'https://nio.feishu.cn/sheets/xxxxyyyyzzzz')
         self.assertEqual(extract_doc_refs(description), [
             ('docx', DOCX_A, f'https://nio.feishu.cn/docx/{DOCX_A}'),
-            ('wiki', WIKI_A, f'https://nio.feishu.cn/wiki/{WIKI_A}')])
+            ('docx', DOCX_B, f'https://nio.feishu.cn/docx/{DOCX_B}')])
 
     def test_ignores_non_feishu_and_short_tokens(self):
         self.assertEqual(extract_doc_refs(
@@ -94,21 +94,27 @@ class FetchTests(unittest.TestCase):
         fetcher = FeishuDocsFetcher(auth, opener=http, clock=lambda: 0.0)
         return fetcher, auth, http
 
-    def test_fetches_docx_and_wiki_text(self):
+    def test_fetches_docx_text(self):
         pages = {
             docx_path(DOCX_A): {'content': '第一份文档正文'},
-            WIKI_NODE_PATH: {'node': {'obj_type': 'docx', 'obj_token': DOCX_B,
-                                      'title': 'WIKI 标题'}},
-            docx_path(DOCX_B): {'content': 'wiki 正文'},
+            docx_path(DOCX_B): {'content': '第二份文档正文'},
         }
         fetcher, _auth, _http = self.make(pages)
         result = fetcher.fetch('ou_A', f'https://nio.feishu.cn/docx/{DOCX_A} '
-                                       f'https://nio.feishu.cn/wiki/{WIKI_A}')
+                                       f'https://nio.feishu.cn/docx/{DOCX_B}')
         self.assertFalse(result.partial)
         self.assertFalse(result.reauthorize)
         self.assertEqual([(d['kind'], d['title'], d['text']) for d in result.documents], [
             ('docx', '', '第一份文档正文'),
-            ('wiki', 'WIKI 标题', 'wiki 正文')])
+            ('docx', '', '第二份文档正文')])
+
+    def test_wiki_link_only_yields_no_documents(self):
+        fetcher, _auth, http = self.make({})
+        result = fetcher.fetch('ou_A', f'https://nio.feishu.cn/wiki/{WIKI_A}')
+        self.assertEqual(result.documents, [])
+        self.assertFalse(result.partial)
+        self.assertFalse(result.reauthorize)
+        self.assertEqual(http.calls, [])
 
     def test_missing_scope_degrades_with_reauthorize(self):
         fetcher, _auth, http = self.make({}, scopes=())
@@ -144,14 +150,6 @@ class FetchTests(unittest.TestCase):
         document = result.documents[0]
         self.assertEqual(len(document['text']), 20_000)
         self.assertTrue(document['truncated'])
-        self.assertTrue(result.partial)
-
-    def test_unsupported_wiki_object_is_skipped(self):
-        pages = {WIKI_NODE_PATH: {'node': {'obj_type': 'sheet', 'obj_token': DOCX_B,
-                                           'title': '表格'}}}
-        fetcher, _auth, _http = self.make(pages)
-        result = fetcher.fetch('ou_A', f'https://nio.feishu.cn/wiki/{WIKI_A}')
-        self.assertEqual(result.documents, [])
         self.assertTrue(result.partial)
 
 
