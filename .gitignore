@@ -21,4 +21,6 @@ config.*.yaml
 /data/
 /scripts/local.env
 /scripts/prod.env
+/scripts/prompt-studio.env
 /.venv-prod/
+/.venv-prompt-studio/

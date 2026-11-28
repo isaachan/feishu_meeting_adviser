@@ -91,6 +91,21 @@ ssh -L 8765:127.0.0.1:8765 user@server
 
 `--host 0.0.0.0` 会绑定所有网卡并在启动时告警。任何能访问端口的人都能启动 replay、修改提示词、切换模型、读取会议内容；只允许可信内网，并用安全组/防火墙限制来源，绝不能暴露公网。
 
+## Ubuntu systemd 服务
+
+仓库提供常驻服务脚本：
+
+```bash
+cp scripts/prompt-studio.env.example scripts/prompt-studio.env
+chmod 600 scripts/prompt-studio.env
+$EDITOR scripts/prompt-studio.env
+
+./scripts/prompt-studio-up.sh
+./scripts/prompt-studio-down.sh
+```
+
+`prompt-studio-up.sh` 会创建 `.venv-prompt-studio`、安装依赖、生成 `prompt-studio.service`、启动并做 `/api/health` 检查。环境变量至少需要 `OPENCODE_BIN`、`NOAM_BIN`、`JIRA_URL`，以及默认模型所需的 provider.json/auth.json。完整说明见 [使用手册 §11](../docs/PROMPT_STUDIO_MANUAL.md#11-ubuntu-systemd-服务)。
+
 token 只从环境变量或 `--nsdp-token-file`/`--jira-token-file` 读取，不会写入日志或结果。advisor 的 ingest 端口当前绑 `0.0.0.0`，隔离 server 需配合防火墙/安全组限制来源。
 
 ## 进程模型

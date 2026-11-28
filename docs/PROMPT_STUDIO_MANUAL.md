@@ -373,12 +373,73 @@ CLI `--json` 与 Web 结果都来自 advisor DB 的只读查询：
 | 文档抓取返回不是 JSON/无文本 | 先 `noam my-lark auth qr-login`；空文档或不支持的返回格式会失败，可手填 `--document`。 |
 | 内网打不开 UI | 确认 `--host 0.0.0.0`、端口、安全组；不要用 `0.0.0.0` 当浏览器地址，用服务器内网 IP。 |
 
-## 11. 已知边界
+## 11. Ubuntu systemd 服务
+
+仓库提供 `scripts/prompt-studio-up.sh` / `prompt-studio-down.sh`，用于把 `prompt-studio serve` 作为 Ubuntu systemd 服务常驻。服务名固定为 `prompt-studio.service`；它只启动一个 `prompt-studio` 主进程，auth / gateway / advisor / fake STT 由主进程按需拉起。
+
+相关文件：
+
+```text
+scripts/prompt-studio.env.example   # 环境变量模板
+scripts/prompt-studio-run.sh        # systemd ExecStart 包装器
+scripts/prompt-studio-up.sh         # 安装 venv、生成 unit、启动、健康检查
+scripts/prompt-studio-down.sh       # 停止服务
+```
+
+首次部署：
+
+```bash
+cp scripts/prompt-studio.env.example scripts/prompt-studio.env
+chmod 600 scripts/prompt-studio.env
+$EDITOR scripts/prompt-studio.env
+
+# 如果 data-dir 还没有 NSDP/Jira token，任选其一：
+# A. 在 prompt-studio.env 配置
+#    PROMPT_STUDIO_NSDP_TOKEN_FILE / PROMPT_STUDIO_JIRA_TOKEN_FILE
+#    （serve 启动时会提交到 data-dir/auth）
+# B. 用已安装 prompt-studio 的 venv 手工提交，例如：
+# .venv-local/bin/prompt-studio submit-tokens \
+#   --nsdp-token-file /path/nsdp.txt \
+#   --jira-token-file /path/jira.txt
+
+./scripts/prompt-studio-up.sh
+```
+
+`prompt-studio.env` 至少配置：
+
+- `OPENCODE_BIN` / `NOAM_BIN`：绝对路径且可执行。
+- `PROMPT_STUDIO_HOST` / `PROMPT_STUDIO_PORT`：默认 `0.0.0.0:8765`。
+- `JIRA_URL`：必须是 HTTPS，例如 `https://jira.nioint.com/`。
+- `PROMPT_STUDIO_PROVIDER_CONFIG`：默认 `$PROMPT_STUDIO_DATA_DIR/provider.json`，默认模型 `nio/...` 必需。
+- `PROMPT_STUDIO_AUTH`：默认 `$HOME/.local/share/opencode/auth.json`。
+
+`prompt-studio-up.sh` 会：
+
+1. 检查 Linux/systemd、Git 工作区、provider.json、auth.json。
+2. 创建 `.venv-prompt-studio`，安装 `auth`、`advisor`、`llm-gateway`、`prompt-studio`。
+3. 运行 `prompt-studio init` 补齐 prompts。
+4. 写入并启用 `/etc/systemd/system/prompt-studio.service`。
+5. 等待 `http://127.0.0.1:<port>/api/health` 通过，记录 `data/prompt-studio/deployed-commit`。
+
+停止与排查：
+
+```bash
+./scripts/prompt-studio-down.sh
+systemctl status prompt-studio.service
+journalctl -u prompt-studio.service -n 100 --no-pager
+tail -f data/prompt-studio/logs/prompt-studio.log
+```
+
+升级：先 `prompt-studio-down.sh`，更新代码/重新提交，再 `prompt-studio-up.sh`。`KillMode=control-group` 会随主进程停止其子进程；不要用 `kill -9` 只杀主进程，否则可能留下 auth/gateway/advisor 子进程。
+
+安全提醒：UI 没有登录和权限模型，任何能访问端口的人都能启动 replay、读会议内容、改提示词和切模型。默认 `0.0.0.0` 只适合可信内网；必须配安全组/防火墙，或改为 `127.0.0.1` 后走 SSH 隧道。不要暴露公网。
+
+## 12. 已知边界
 
 - CLI 固定使用真实 `opencode`；fake backend 仅用于仓库自动化测试，不评估提示词质量。
 - 每次 run 仍是人工指定的场景；不是通用压测/评测平台。
 - 不重放历史 LLM 回复到 `sent_replies`。
 - 不做 bot/IM 分发、订阅审批、GUI。
-- 不做生产部署、反代、HTTPS 证书；公网访问请用 SSH 隧道或带认证的网关。
+- 不做生产部署、反代、HTTPS 证书；`scripts/prompt-studio-up.sh` 只是内网调试常驻服务，不是生产部署方案。公网访问请用 SSH 隧道或带认证的网关。
 - 模型只支持“重启 gateway 切换”，不支持 per-request 热切换。
 - NSDP catalog/外部工具查询可能让首个决策变慢；这是 advisor/gateway 的真实行为。
