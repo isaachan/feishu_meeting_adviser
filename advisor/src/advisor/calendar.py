@@ -30,6 +30,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .api import CalendarError
 from .auth_client import AuthUnavailable, AuthorizationRequired, HttpAuthClient
+from .persistence import ADHOC_CALENDAR_ID
 
 LOG = logging.getLogger(__name__)
 
@@ -47,6 +48,10 @@ ATTENDEE_PAGE_CAP = 20  # 20 pages x 100 = 2000 invitees per occurrence
 TOKEN_INVALID_CODES = frozenset({20005, 99991661, 99991663, 99991668, 99991677})
 ID_TEXT = re.compile(r'[A-Za-z0-9_.@~-]{1,256}\Z')
 MEETING_NO_IN_URL = re.compile(r'/j/([0-9]{9})')
+VC_ACTIVE_MEETING_PATH = '/open-apis/vc/v1/bots/user_active_meeting'
+VC_MEETING_PATH = '/open-apis/vc/v1/meetings/{meeting_id}'
+VC_SCOPE = 'vc:meeting.meetingevent:read'
+VC_IN_PROGRESS = 2
 
 DEFAULT_TZ_NAME = 'Asia/Shanghai'  # Feishu default for non-all-day events
 WEEKDAY_CODES = {'MO': 0, 'TU': 1, 'WE': 2, 'TH': 3, 'FR': 4, 'SA': 5, 'SU': 6}
@@ -78,6 +83,18 @@ def _timestamp(event: dict, key: str) -> int | None:
         return timestamp
     if isinstance(timestamp, str) and timestamp.isdigit() and len(timestamp) <= 12:
         return int(timestamp)
+    return None
+
+
+def _vc_timestamp(value) -> int | None:
+    """Unix seconds from a VC API string/number field (0/absent -> None)."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int) and 0 < value < 10**11:
+        return value
+    if isinstance(value, str) and value.isdigit() and len(value) <= 12:
+        number = int(value)
+        return number if 0 < number < 10**11 else None
     return None
 
 
@@ -264,6 +281,83 @@ class FeishuCalendarValidator:
                 'caller_ids': set(identities),
                 'start': start,
                 'end': end}
+
+    def validate_live(self, owner_open_id, meeting_no):
+        """Resolve a live instant meeting that has no calendar event.
+
+        Only user-token VC reads are available (``list_by_no`` needs a scope we
+        do not request), so the owner must currently be in the meeting for
+        ``user_active_meeting`` to resolve the VC meeting id. The meeting
+        detail then proves the meeting is in progress and yields the host and
+        active participant list used by the shared admission path.
+
+        Raises CalendarError(meeting_not_found | meeting_ambiguous |
+        meeting_not_live | vc_scope_required | auth_unavailable).
+        """
+        try:
+            token = self.auth.get_token(owner_open_id)
+        except AuthorizationRequired:
+            raise CalendarError('auth_unavailable') from None
+        except AuthUnavailable:
+            raise CalendarError('auth_unavailable') from None
+        scopes = token.get('scopes')
+        if isinstance(scopes, list) and VC_SCOPE not in scopes:
+            raise CalendarError('vc_scope_required')
+        data = self._data(VC_ACTIVE_MEETING_PATH, None, owner_open_id)
+        meetings = data.get('meetings') if isinstance(data, dict) else None
+        if not isinstance(meetings, list):
+            raise CalendarError('auth_unavailable')
+        meeting_ids = []
+        for item in meetings:
+            if not isinstance(item, dict) or str(item.get('meeting_no')) != str(meeting_no):
+                continue
+            meeting_id = item.get('meeting_id')
+            if isinstance(meeting_id, str) and meeting_id:
+                meeting_ids.append(meeting_id)
+        meeting_ids = list(dict.fromkeys(meeting_ids))
+        if not meeting_ids:
+            raise CalendarError('meeting_not_found')
+        if len(meeting_ids) > 1:
+            raise CalendarError('meeting_ambiguous')
+        meeting_id = meeting_ids[0]
+        data = self._data(
+            VC_MEETING_PATH.format(meeting_id=parse.quote(meeting_id, safe='')),
+            {'with_participants': 'true', 'user_id_type': 'open_id'},
+            owner_open_id)
+        meeting = data.get('meeting') if isinstance(data, dict) else None
+        if not isinstance(meeting, dict) \
+                or str(meeting.get('meeting_no')) != str(meeting_no):
+            raise CalendarError('meeting_not_found')
+        if meeting.get('status') != VC_IN_PROGRESS:
+            raise CalendarError('meeting_not_live')
+        identities = self._identities(owner_open_id)
+        host = meeting.get('host_user')
+        host_id = host.get('id') if isinstance(host, dict) else None
+        if not isinstance(host_id, str) or not ID_TEXT.fullmatch(host_id):
+            host_id = None
+        active = []
+        for item in meeting.get('participants') or []:
+            if not isinstance(item, dict) or item.get('status') != VC_IN_PROGRESS:
+                continue
+            participant_id = item.get('id')
+            if not isinstance(participant_id, str) or not ID_TEXT.fullmatch(participant_id):
+                continue
+            active.append(participant_id)
+            if host_id is None and item.get('is_host') is True:
+                host_id = participant_id
+        return {'kind': 'instant',
+                'event_calendar_id': ADHOC_CALENDAR_ID,
+                'event_id': meeting_id,
+                'title': (meeting.get('topic') or '即时会议')[:120],
+                'description': '',
+                'organizer': host_id or '',
+                'organizer_ok': host_id is not None and host_id in identities,
+                'attendees': set(active),
+                'chat_attendee_ids': [],
+                'caller_ids': set(identities),
+                'start': _vc_timestamp(meeting.get('start_time')) or 0,
+                'end': _vc_timestamp(meeting.get('end_time')) or 0,
+                'vc_meeting_id': meeting_id}
 
     def _identities(self, owner_open_id):
         data = self._data(USER_INFO_PATH, None, owner_open_id)

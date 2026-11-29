@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 from advisor.api import CalendarError
 from advisor.auth_client import AuthorizationRequired
 from advisor.calendar import FeishuCalendarValidator
+from advisor.calendar import VC_SCOPE
 
 NOW = 2_000_000_000
 MEETING_NO = '123456789'
@@ -559,6 +560,74 @@ class ChatExpansionTests(unittest.TestCase):
         binding = validator.validate('ou_A', {'no': MEETING_NO})
         self.assertTrue(validator.chat_member_hit('ou_A', binding, {'ou_A'}))
         self.assertIn(f'{instance_path}/chat_x/chat_members', http.calls)
+
+
+class LiveMeetingTests(unittest.TestCase):
+    """Instant meetings have no calendar event; VC user reads are the proof."""
+
+    ACTIVE = '/open-apis/vc/v1/bots/user_active_meeting'
+    DETAIL = '/open-apis/vc/v1/meetings/vc-1'
+
+    def make(self, *, scopes=(VC_SCOPE,), active=None, detail=None, owner='ou_A'):
+        class ScopedAuth(FakeAuth):
+            def get_token(self, open_id, *, rejected_token=None):
+                self.calls.append((open_id, rejected_token))
+                return {'access_token': 'token-1', 'scopes': list(scopes)}
+
+        default_detail = {'meeting_no': MEETING_NO, 'status': 2, 'topic': '临时会',
+                          'start_time': str(NOW), 'end_time': str(NOW + 3600),
+                          'host_user': {'id': owner},
+                          'participants': [{'id': owner, 'status': 2, 'is_host': True}]}
+        http = FakeHTTP({
+            '/open-apis/authen/v1/user_info': {'open_id': owner, 'user_id': 'uid_1',
+                                               'union_id': 'un_1'},
+            self.ACTIVE: {'meetings': active if active is not None else [
+                {'meeting_no': MEETING_NO, 'meeting_id': 'vc-1'}]},
+            self.DETAIL: {'meeting': default_detail if detail is None else detail},
+        })
+        return FeishuCalendarValidator(ScopedAuth(), opener=http, clock=lambda: NOW)
+
+    def test_host_binds_instant_meeting(self):
+        binding = self.make().validate_live('ou_A', MEETING_NO)
+        self.assertEqual(binding['kind'], 'instant')
+        self.assertEqual(binding['event_calendar_id'], 'adhoc')
+        self.assertEqual(binding['event_id'], 'vc-1')
+        self.assertEqual(binding['vc_meeting_id'], 'vc-1')
+        self.assertTrue(binding['organizer_ok'])
+        self.assertEqual(binding['title'], '临时会')
+
+    def test_non_host_participant_keeps_admission_to_api(self):
+        detail = {'meeting_no': MEETING_NO, 'status': 2, 'topic': '临时会',
+                  'host_user': {'id': 'ou_A'},
+                  'participants': [{'id': 'ou_C', 'status': 2}]}
+        binding = self.make(owner='ou_C', detail=detail).validate_live('ou_C', MEETING_NO)
+        self.assertFalse(binding['organizer_ok'])
+        self.assertIn('ou_C', binding['attendees'])
+
+    def test_missing_live_meeting(self):
+        validator = self.make(active=[])
+        with self.assertRaises(CalendarError) as ctx:
+            validator.validate_live('ou_A', MEETING_NO)
+        self.assertEqual(ctx.exception.code, 'meeting_not_found')
+
+    def test_ambiguous_live_number(self):
+        validator = self.make(active=[{'meeting_no': MEETING_NO, 'meeting_id': 'vc-1'},
+                                      {'meeting_no': MEETING_NO, 'meeting_id': 'vc-2'}])
+        with self.assertRaises(CalendarError) as ctx:
+            validator.validate_live('ou_A', MEETING_NO)
+        self.assertEqual(ctx.exception.code, 'meeting_ambiguous')
+
+    def test_ended_meeting_is_not_live(self):
+        detail = {'meeting_no': MEETING_NO, 'status': 3,
+                  'host_user': {'id': 'ou_A'}, 'participants': []}
+        with self.assertRaises(CalendarError) as ctx:
+            self.make(detail=detail).validate_live('ou_A', MEETING_NO)
+        self.assertEqual(ctx.exception.code, 'meeting_not_live')
+
+    def test_missing_vc_scope_requests_reauthorization(self):
+        with self.assertRaises(CalendarError) as ctx:
+            self.make(scopes=('calendar:calendar:read',)).validate_live('ou_A', MEETING_NO)
+        self.assertEqual(ctx.exception.code, 'vc_scope_required')
 
 
 if __name__ == '__main__':

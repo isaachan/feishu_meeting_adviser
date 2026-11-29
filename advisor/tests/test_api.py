@@ -45,14 +45,20 @@ class FakeAuth:
 
 
 class FakeCalendar(StubCalendarValidator):
-    def __init__(self, code=None, description='日历描述'):
+    def __init__(self, code=None, description='日历描述', live_code=None):
         super().__init__(description)
         self.code = code
+        self.live_code = live_code
 
     def validate(self, owner_open_id, meeting_ref):
         if self.code:
             raise CalendarError(self.code)
         return super().validate(owner_open_id, meeting_ref)
+
+    def validate_live(self, owner_open_id, meeting_no):
+        if self.live_code:
+            raise CalendarError(self.live_code)
+        return super().validate_live(owner_open_id, meeting_no)
 
 
 class SupervisorSpy:
@@ -279,6 +285,93 @@ class CAdmissionTests(ApiBase):
                                         'meeting_ref': {'no': '123456789'}},
                                        key='c-group-down')
         self.assertEqual((status, body['error']['code']), (409, 'auth_unavailable'))
+
+
+class InstantMeetingTests(ApiBase):
+    """REQUIREMENTS S1/S6 extension: live instant meetings with no calendar."""
+
+    def setUp(self):
+        super().setUp()
+        self.calendar.code = 'meeting_not_found'
+        self.calendar.live_meetings = {'123456789': [
+            {'vc_meeting_id': 'vc-1', 'host_open_id': 'ou_A',
+             'participants': ['ou_A'], 'title': '临时会'}]}
+
+    def grant(self, open_id, enabled=True):
+        self.store.put_supervisor_grant(f'g-{open_id}', open_id=open_id,
+                                        enabled=enabled, now=1.0)
+
+    def test_host_creates_instant_session_with_adhoc_binding(self):
+        status, body = self.join()
+        self.assertEqual(status, 200)
+        self.assertEqual(body['meeting_kind'], 'instant')
+        self.assertEqual(body['recorder_command_args']['event'], 'adhoc/vc-1')
+        row = self.store.require_session(body['session_id'])
+        self.assertEqual(row['vc_meeting_id'], 'vc-1')
+        self.assertEqual(row['event_calendar_id'], 'adhoc')
+        self.assertEqual(row['organizer_open_id'], 'ou_A')
+        self.assertEqual(self.store.materials(body['session_id'])['state'], 'disabled')
+        self.assertEqual(self.spy.started, [body['session_id']])
+
+    def test_outside_window_still_allowed_when_live_host(self):
+        self.calendar.code = 'outside_window'
+        status, body = self.join(key='instant-late')
+        self.assertEqual(status, 200)
+        self.assertEqual(body['meeting_kind'], 'instant')
+
+    def test_outside_window_without_live_meeting_keeps_calendar_error(self):
+        self.calendar.code = 'outside_window'
+        self.calendar.live_meetings = {}
+        status, body = self.post_error(
+            '/sessions', {'owner_open_id': 'ou_A',
+                          'meeting_ref': {'no': '123456789'}},
+            key='instant-not-live')
+        self.assertEqual((status, body['error']['code']), (409, 'outside_window'))
+
+    def test_in_meeting_supervisor_admitted(self):
+        self.grant('ou_C')
+        self.calendar.live_meetings['123456789'][0].update(
+            {'host_open_id': 'ou_A', 'participants': ['ou_A', 'ou_C']})
+        status, body = self.join(owner='ou_C', key='instant-c')
+        self.assertEqual(status, 200)
+        row = self.store.require_session(body['session_id'])
+        self.assertEqual(row['owner_open_id'], 'ou_C')
+        self.assertEqual(row['organizer_open_id'], 'ou_A')
+
+    def test_supervisor_not_in_meeting_rejected(self):
+        self.grant('ou_C')
+        status, body = self.post_error(
+            '/sessions', {'owner_open_id': 'ou_C',
+                          'meeting_ref': {'no': '123456789'}},
+            key='instant-c-out')
+        self.assertEqual((status, body['error']['code']), (409, 'not_in_meeting'))
+
+    def test_non_host_non_supervisor_rejected(self):
+        status, body = self.post_error(
+            '/sessions', {'owner_open_id': 'ou_B',
+                          'meeting_ref': {'no': '123456789'}},
+            key='instant-b')
+        self.assertEqual((status, body['error']['code']), (409, 'not_organizer'))
+
+    def test_missing_vc_scope_returns_reauthorization_link(self):
+        self.calendar.live_code = 'vc_scope_required'
+        status, body = self.post_error(
+            '/sessions', {'owner_open_id': 'ou_A',
+                          'meeting_ref': {'no': '123456789'}},
+            key='instant-scope')
+        self.assertEqual((status, body['error']['code']), (409, 'authorization_required'))
+        self.assertIn('instant:123456789', body['error']['authorize_url'])
+
+    def test_second_owner_on_same_vc_meeting_is_claimed(self):
+        _, first = self.join()
+        self.calendar.live_meetings['123456789'][0]['host_open_id'] = 'ou_B'
+        status, body = self.post_error(
+            '/sessions', {'owner_open_id': 'ou_B',
+                          'meeting_ref': {'no': '123456789'}},
+            key='instant-claim')
+        self.assertEqual((status, body['error']['code']), (409, 'session_claimed'))
+        self.assertEqual(first['session_id'], self.store.active_sessions_by_meeting_no(
+            '123456789')[0]['session_id'])
 
 
 class CreateSessionTests(ApiBase):

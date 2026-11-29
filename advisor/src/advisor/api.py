@@ -15,7 +15,7 @@ from urllib import parse
 from .auth_client import AuthorizationRequired, AuthUnavailable
 from .errors import StateError, StorageError
 from .feishu_docs import DocsFetch
-from .persistence import meeting_instance_key
+from .persistence import ADHOC_CALENDAR_ID, meeting_instance_key
 from .store import SessionStore
 
 LOG = logging.getLogger(__name__)
@@ -38,6 +38,10 @@ class CalendarValidator:
         """v2.6: caller invited via a chat attendee (lazy expansion)."""
         raise NotImplementedError
 
+    def validate_live(self, owner_open_id, meeting_no) -> dict:
+        """Resolve a live instant meeting (no calendar event)."""
+        raise NotImplementedError
+
 
 class StubCalendarValidator(CalendarValidator):
     """Deterministic occurrence model for tests and the integration bed.
@@ -53,9 +57,10 @@ class StubCalendarValidator(CalendarValidator):
 
     DEFAULT_START_TS = 1762800000
 
-    def __init__(self, description='', occurrences=None):
+    def __init__(self, description='', occurrences=None, live_meetings=None):
         self.description = description
         self.occurrences = occurrences
+        self.live_meetings = live_meetings or {}
 
     def _occurrences_for(self, meeting_no):
         if self.occurrences is not None:
@@ -93,6 +98,32 @@ class StubCalendarValidator(CalendarValidator):
             if set(members_map.get(attendee_id) or ()) & set(caller_ids):
                 return True
         return False
+
+    def validate_live(self, owner_open_id, meeting_no):
+        entries = self.live_meetings.get(meeting_no) or []
+        if not entries:
+            raise CalendarError('meeting_not_found')
+        if len(entries) > 1:
+            raise CalendarError('meeting_ambiguous')
+        entry = entries[0]
+        if entry.get('status', 2) != 2:
+            raise CalendarError('meeting_not_live')
+        host = entry.get('host_open_id') or owner_open_id
+        start = entry.get('start_ts', self.DEFAULT_START_TS)
+        vc_meeting_id = entry.get('vc_meeting_id') or f'vc_{meeting_no}'
+        return {'kind': 'instant',
+                'event_calendar_id': ADHOC_CALENDAR_ID,
+                'event_id': vc_meeting_id,
+                'title': entry.get('title') or f'即时会议 {meeting_no}',
+                'description': '',
+                'organizer': host,
+                'organizer_ok': host == owner_open_id,
+                'attendees': set(entry.get('participants') or ()),
+                'chat_attendee_ids': [],
+                'caller_ids': {owner_open_id},
+                'start': start,
+                'end': start + 3600,
+                'vc_meeting_id': vc_meeting_id}
 
     def list_meetings(self, owner_open_id, *, days=7, limit=10):
         now = int(time.time())
@@ -205,12 +236,24 @@ class AdvisorApi:
         try:
             binding = self.calendar.validate(owner, meeting_ref)
         except CalendarError as exc:
-            raise ApiError(409, exc.code, 'calendar validation failed') from None
+            if exc.code not in ('meeting_not_found', 'outside_window'):
+                raise ApiError(409, exc.code, 'calendar validation failed') from None
+            binding = self._live_binding(owner, meeting_no, exc)
 
-        # Admission (STATE_MACHINES v2 §0): A organizer path first, then the
-        # C path (enabled grant + invite-list hit on the same occurrence,
-        # directly or via an invited chat group — v2.6).
-        if not binding.get('organizer_ok', True):
+        # Admission (STATE_MACHINES v2 §0): A organizer/host path first, then
+        # the C path. Calendar meetings use the invite list (+ invited chats);
+        # instant meetings accept an enabled supervisor who is in the meeting.
+        if binding.get('kind') == 'instant':
+            if not binding.get('organizer_ok', True):
+                if owner not in self.store.enabled_supervisor_open_ids():
+                    raise ApiError(409, 'not_organizer',
+                                   'caller is not the instant meeting host')
+                attendees = binding.get('attendees') or set()
+                caller_ids = binding.get('caller_ids') or {owner}
+                if not (attendees & caller_ids):
+                    raise ApiError(409, 'not_in_meeting',
+                                   'supervisor is not currently in the meeting')
+        elif not binding.get('organizer_ok', True):
             if owner not in self.store.enabled_supervisor_open_ids():
                 raise ApiError(409, 'not_supervisor',
                                'caller is neither the organizer nor a supervisor')
@@ -235,7 +278,8 @@ class AdvisorApi:
                 instance_key=meeting_instance_key(
                     meeting_no, binding['event_calendar_id'], binding['event_id'],
                     binding.get('start') or 0),
-                organizer_open_id=binding.get('organizer') or owner)
+                organizer_open_id=binding.get('organizer') or owner,
+                vc_meeting_id=binding.get('vc_meeting_id'))
         except StateError as exc:
             failure = _state_error(exc)
             if failure.code == 'claim_conflict':
@@ -250,6 +294,37 @@ class AdvisorApi:
                  session['session_id'], meeting_no, owner,
                  session['meeting_instance_key'], existing)
         return self._session_response(session, existing=existing)
+
+    def _live_binding(self, owner, meeting_no, original):
+        """Instant-meeting fallback for calendar misses (REQUIREMENTS S1/S6).
+
+        A live VC meeting is authoritative only when the caller is in it and
+        either hosts it or is an enabled in-meeting supervisor. Lookup
+        failures preserve the calendar verdict (so "not started yet" stays
+        outside_window); a missing VC OAuth scope asks for re-authorization.
+        """
+        validate_live = getattr(self.calendar, 'validate_live', None)
+        if validate_live is None:
+            raise ApiError(409, original.code, 'calendar validation failed') from None
+        try:
+            return validate_live(owner, meeting_no)
+        except CalendarError as exc:
+            if exc.code == 'vc_scope_required':
+                try:
+                    url = self.auth.authorize_url(owner, f'instant:{meeting_no}')
+                except Exception:  # noqa: BLE001 - auth node down is not the user's fault
+                    raise ApiError(409, 'auth_unavailable',
+                                   'auth node unreachable') from None
+                raise ApiError(409, 'authorization_required',
+                               'feishu vc scope missing', provider='feishu',
+                               authorize_url=url) from None
+            if exc.code == 'meeting_ambiguous':
+                raise ApiError(409, 'meeting_ambiguous',
+                               'multiple live meetings share this number') from None
+            if exc.code == 'auth_unavailable':
+                raise ApiError(409, 'auth_unavailable',
+                               'live meeting lookup unavailable') from None
+            raise ApiError(409, original.code, 'calendar validation failed') from None
 
     def _fetch_documents(self, owner, description):
         """Best-effort document material; never blocks session creation."""
@@ -298,6 +373,8 @@ class AdvisorApi:
         return {
             'session_id': session['session_id'], 'meeting_no': session['meeting_no'],
             'title': session['title'], 'phase': session['phase'],
+            'meeting_kind': ('instant' if session['event_calendar_id'] == ADHOC_CALENDAR_ID
+                             else 'calendar'),
             'meeting_instance_key': session['meeting_instance_key'],
             'started_at': session['started_at'], 'existing': existing,
             'recorder_command_args': {

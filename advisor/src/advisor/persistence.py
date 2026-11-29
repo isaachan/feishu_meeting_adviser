@@ -15,6 +15,11 @@ from .models import JobState, ReplyState
 
 SCHEMA_VERSION = 12
 
+# Synthetic calendar id for instant meetings that have no calendar event. The
+# recorder/ingest binding stays ``<calendar_id>/<event_id>``; for instant
+# meetings it is ``adhoc/<vc_meeting_id>`` and the VC id is the instance anchor.
+ADHOC_CALENDAR_ID = 'adhoc'
+
 SCHEMA = (
     '''CREATE TABLE sessions (
         session_id TEXT PRIMARY KEY, owner_open_id TEXT NOT NULL,

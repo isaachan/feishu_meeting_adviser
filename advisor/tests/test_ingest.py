@@ -255,6 +255,21 @@ class RejectionTests(IngestBase):
         self.send(ws, self.start_payload(event='cal_x/other'))
         self.expect_error(ws, 'bad_binding')
 
+    def test_instant_meeting_adhoc_binding_streams(self):
+        session, _ = self.store.create_session(
+            owner_open_id='ou_B', meeting_no='987654321', title='临时会',
+            event_calendar_id='adhoc', event_id='vc-1', vc_meeting_id='vc-1',
+            now=1_000_000.0)
+        token = self.store.session_token(session['session_id'])['stream_token']
+        ws = self.client()
+        self.send(ws, self.start_payload(session_id=session['session_id'],
+                                         stream_token=token, event='adhoc/vc-1'))
+        self.assertEqual(json.loads(self.recv(ws))['type'], 'started')
+        self.send(ws, frame(1))
+        self.send(ws, frame(2))
+        self.assertEqual(json.loads(self.recv(ws)), {'type': 'ack', 'sequence': 2})
+        self.close(ws)
+
     def test_bad_protocol(self):
         ws = self.client()
         self.send(ws, self.start_payload(protocol=9))

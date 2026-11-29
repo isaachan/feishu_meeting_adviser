@@ -47,12 +47,13 @@ class MeetingApi:
         self.detail_error = False
         self.number = '123456789'
         self.lookups = 0
+        self.user_info = {'open_id': 'ou_A', 'user_id': 'ou_A_user'}
 
     def __call__(self, req, *, timeout):
         path = req.full_url
         self.assert_token(req)
         if '/authen/v1/user_info' in path:
-            return success({'open_id': 'ou_A', 'user_id': 'ou_A_user'})
+            return success(self.user_info)
         if '/meetings/list_by_no' in path:
             self.lookups += 1
             raise HTTPError(path, 400, 'scope', {},
@@ -112,6 +113,25 @@ class ObserverTests(unittest.TestCase):
         self.api.participants = [{'id': 'ou_A', 'status': 2}]
         self.assertEqual(self.tick()['phase'], 'running')
         self.assertEqual(self.api.lookups, 1)
+
+    def test_prebound_instant_meeting_observes_without_number_lookup(self):
+        session, _ = self.store.create_session(
+            owner_open_id='ou_C', meeting_no='123456789', title='临时会',
+            event_calendar_id='adhoc', event_id='vc-1', vc_meeting_id='vc-1',
+            instance_key=meeting_instance_key('123456789', 'adhoc', 'vc-1', NOW),
+            now=NOW)
+        self.api.user_info = {'open_id': 'ou_C', 'user_id': 'ou_C_user'}
+        self.api.participants = [{'id': 'ou_C', 'status': 2}]
+        self.observer.observe(self.store.require_session(session['session_id']))
+        row = self.store.require_session(session['session_id'])
+        self.assertEqual((row['vc_meeting_id'], row['owner_presence']),
+                         ('vc-1', 'present'))
+        self.api.participants = [{'id': 'ou_C', 'status': 4}]
+        self.now += 3
+        self.observer.observe(self.store.require_session(session['session_id']))
+        self.assertEqual(self.store.require_session(session['session_id'])['phase'],
+                         'paused')
+        self.assertEqual(self.api.lookups, 0)
 
     def test_absent_active_meeting_is_unknown_not_left(self):
         self.api.active = False

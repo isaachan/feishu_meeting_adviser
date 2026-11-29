@@ -301,7 +301,7 @@ class SessionStore:
     def create_session(self, *, owner_open_id, meeting_no, title, event_calendar_id,
                        event_id, description='', documents=None, material_state=None,
                        idle_timeout_s=900, now=None, instance_key=None,
-                       organizer_open_id=None):
+                       organizer_open_id=None, vc_meeting_id=None):
         """STATE_MACHINES v2 S1: non-ended-instance creation with claim checks.
 
         Returns ``(session, existing)``. Raises StateError('session_claimed' |
@@ -351,23 +351,41 @@ class SessionStore:
                 value = dict(instance_match)
                 value.pop('stream_token', None)
                 return value, True
+            if vc_meeting_id is not None:
+                vc_match = tx.connection.execute(
+                    "SELECT * FROM sessions WHERE vc_meeting_id=? "
+                    "AND phase IN ('running','paused','draining') "
+                    'ORDER BY started_at DESC LIMIT 1',
+                    (vc_meeting_id,)).fetchone()
+                if vc_match is not None:
+                    if vc_match['phase'] == 'draining':
+                        raise StateError('instance_draining')
+                    if vc_match['owner_open_id'] != owner_open_id:
+                        raise StateError('session_claimed')
+                    value = dict(vc_match)
+                    value.pop('stream_token', None)
+                    return value, True
             active_claim = tx.connection.execute(
                 'SELECT session_id FROM session_claims WHERE user_open_id=? AND active=1',
                 (owner_open_id,)).fetchone()
             if active_claim is not None:
                 raise StateError('claim_conflict')
-            tx.connection.execute(
-                '''INSERT INTO sessions(
-                       session_id,owner_open_id,meeting_no,title,
-                       event_calendar_id,event_id,meeting_instance_key,phase,
-                       stream_token,organizer_open_id,material_version,
-                       material_state,created_ns,started_at,last_audio_at,
-                       idle_timeout_s)
-                   VALUES (?,?,?,?,?,?,?,'running',?,?,?,?,?,?,?,?)''',
-                (session_id, owner_open_id, meeting_no, title[:200], event_calendar_id,
-                 event_id, key, stream_token, organizer,
-                 material['context_version'], material['state'],
-                 int(moment * 1_000_000_000), moment, moment, idle_timeout_s))
+            try:
+                tx.connection.execute(
+                    '''INSERT INTO sessions(
+                           session_id,owner_open_id,meeting_no,title,
+                           event_calendar_id,event_id,meeting_instance_key,phase,
+                           stream_token,organizer_open_id,material_version,
+                           material_state,created_ns,started_at,last_audio_at,
+                           idle_timeout_s,vc_meeting_id)
+                       VALUES (?,?,?,?,?,?,?,'running',?,?,?,?,?,?,?,?,?)''',
+                    (session_id, owner_open_id, meeting_no, title[:200],
+                     event_calendar_id, event_id, key, stream_token, organizer,
+                     material['context_version'], material['state'],
+                     int(moment * 1_000_000_000), moment, moment, idle_timeout_s,
+                     vc_meeting_id))
+            except sqlite3.IntegrityError:
+                raise StateError('session_claimed') from None
             tx.connection.execute(
                 "INSERT INTO session_claims(user_open_id,session_id,kind,active,created_ns) "
                 "VALUES (?,?,'controller',1,?)",
