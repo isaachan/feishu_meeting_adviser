@@ -180,6 +180,15 @@ class BotServiceTests(unittest.TestCase):
         self.assertNotIn('recorder real', done)
         self.assertEqual(self.advisor.calls[0][:3], ('create_session', 'ou_A', '123456789'))
 
+    def test_instant_join_marks_meeting_kind(self):
+        self.advisor.session['meeting_kind'] = 'instant'
+        _, done = self.join_and_wait(message_id='om-instant')
+        self.assertIn('已入会「周会」（即时会议）', done)
+
+    def test_help_mentions_instant_join_sequence(self):
+        reply = self.handle('随便聊聊', message_id='om-help')
+        self.assertIn('即时会议：请先进入会议', reply)
+
     def test_join_duplicate_message_ignored(self):
         self.service.handle_message('ou_A', '入会 123456789', 'om-dup')
         count = len(self.transport.replies)
@@ -256,6 +265,12 @@ class BotServiceTests(unittest.TestCase):
             _, done = self.join_and_wait(message_id=f'om-{code}')
             self.assertIn(word, done, code)
 
+    def test_meeting_not_found_suggests_instant_join_sequence(self):
+        self.advisor.error = AdvisorApiError(409, 'meeting_not_found', '')
+        _, done = self.join_and_wait(message_id='om-instant-hint')
+        self.assertIn('如果是即时会议', done)
+        self.assertIn('先', done)
+
     def test_unreachable_message_hints_verify_via_status(self):
         self.advisor.error = AdvisorApiError(503, 'advisor_unreachable', 'TimeoutError')
         self.transport.dms.clear()
@@ -312,6 +327,7 @@ class BotServiceTests(unittest.TestCase):
             'claim_conflict': '已有一场会参谋会议',
             'not_supervisor': '获授权的参会者',
             'not_invited': '邀请名单',
+            'not_in_meeting': '先进入会议',
         }
         for code, keyword in cases.items():
             self.advisor.error = AdvisorApiError(409, code, 'state machine rejected')

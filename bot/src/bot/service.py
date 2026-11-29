@@ -23,6 +23,7 @@ def _message(text, format='text') -> OutboundMessage:
 HELP = ('你可以这样发消息：\n'
         '会议列表\n'
         '入会 123456789\n'
+        '即时会议：请先进入会议，再发送「入会 会议号」\n'
         '结束会议（也可加会议号）\n'
         '状态\n'
         '同意 #7\n'
@@ -145,9 +146,10 @@ class BotService:
         if exc.code == 'nsdp_unavailable':
             return '版本计划暂时无法查询，请稍后重试。'
         if exc.code == 'meeting_not_found':
-            return '未在日历中找到这场会议'
+            return ('未在日历中找到这场会议。如果是即时会议，请先用飞书进入会议，'
+                    '再发送「入会 会议号」；会参谋需要确认你当前在会中。')
         if exc.code == 'not_organizer':
-            return '你不是这场日历会议的组织者'
+            return '你不是这场会议的组织者或主持人。'
         if exc.code == 'meeting_ambiguous':
             return '该会议号当前对应多个场次，请稍后在目标场次的时间窗内重试'
         if exc.code == 'session_claimed':
@@ -161,11 +163,14 @@ class BotService:
             meeting = f'（「{title}」）' if title else ''
             return f'你已有一场会参谋会议{meeting}，请先结束或退出。'
         if exc.code == 'not_supervisor':
-            return '只有会议组织者或获授权的参会者可以开启会参谋。'
+            return '只有会议组织者/主持人或获授权的参会者可以开启会参谋。'
         if exc.code == 'not_invited':
             return '你不在这场会议的邀请名单中，无法开启会参谋。'
+        if exc.code == 'not_in_meeting':
+            return '即时会议需要先进入会议，再开启会参谋。'
         if exc.code == 'outside_window':
-            return '现在还不能入会，请在会议开始前后再试。'
+            return ('现在还不能入会，请在会议开始前后再试；'
+                    '如果是即时会议，请先进入会议再发送「入会」。')
         if exc.code == 'not_found':
             return '未找到该会议或会议已结束'
         if exc.code == 'invalid_state':
@@ -195,7 +200,8 @@ class BotService:
         result = self.advisor.create_session(
             sender, command.meeting_no, password=command.password,
             message_id=message_id)
-        self._dm(sender, f'已入会「{result["title"]}」。\n请确保会参谋客户端已开启。')
+        kind = '（即时会议）' if result.get('meeting_kind') == 'instant' else ''
+        self._dm(sender, f'已入会「{result["title"]}」{kind}。\n请确保会参谋客户端已开启。')
 
     def _cmd_end(self, sender, command, message_id):
         listing = self.advisor.list_sessions(sender).get('sessions', [])
