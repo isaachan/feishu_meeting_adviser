@@ -1,7 +1,7 @@
 """Feishu document background material referenced by calendar events.
 
 The calendar event description is already stored as session material; this
-module extends it with the plain text of Feishu docx links found in that
+module extends it with the plain text of Feishu docx/wiki links found in that
 description. Fetching is best-effort: failures never block session creation,
 the caller degrades to the description alone (and may ask the organizer to
 re-authorize when the OAuth credential lacks a document scope).
@@ -22,6 +22,7 @@ LOG = logging.getLogger(__name__)
 
 BASE_URL = 'https://open.feishu.cn'
 DOCX_RAW_PATH = '/open-apis/docx/v1/documents/{token}/raw_content'
+WIKI_NODE_PATH = '/open-apis/wiki/v2/spaces/get_node'
 
 MAX_DOCUMENTS = 10
 MAX_DOC_CHARACTERS = 20_000
@@ -32,10 +33,11 @@ MAX_RESPONSE_BYTES = 1 << 20
 
 TOKEN_INVALID_CODES = frozenset({20005, 99991661, 99991663, 99991668, 99991677})
 DOCX_SCOPES = frozenset({'docx:document:readonly', 'docx:document'})
+WIKI_SCOPES = frozenset({'wiki:node:read', 'wiki:wiki:readonly', 'wiki:wiki'})
 
 DOC_LINK = re.compile(
     r'https?://(?:[A-Za-z0-9-]+\.)*(?:feishu\.cn|larksuite\.com)/'
-    r'(?P<kind>docx)/(?P<token>[A-Za-z0-9_-]{4,128})',
+    r'(?P<kind>docx|wiki)/(?P<token>[A-Za-z0-9_-]{4,128})',
     re.IGNORECASE)
 DOC_TOKEN = re.compile(r'[A-Za-z0-9_-]{4,128}\Z')
 
@@ -48,7 +50,7 @@ class DocsFetch:
 
 
 def extract_doc_refs(description: str) -> list[tuple[str, str, str]]:
-    """(kind, token, url) for docx links, in first-seen order."""
+    """(kind, token, url) for docx/wiki links, in first-seen order."""
     refs: list[tuple[str, str, str]] = []
     seen: set[tuple[str, str]] = set()
     for match in DOC_LINK.finditer(description or ''):
@@ -75,7 +77,7 @@ class _Unavailable(Exception):
 
 
 class FeishuDocsFetcher:
-    """Fetch docx text with the organizer's user token (best-effort)."""
+    """Fetch docx/wiki text with the organizer's user token (best-effort)."""
 
     def __init__(self, auth, *, base_url=BASE_URL, timeout=REQUEST_TIMEOUT_S,
                  budget_s=FETCH_BUDGET_S, clock=time.monotonic, opener=None):
@@ -102,7 +104,8 @@ class FeishuDocsFetcher:
         result = DocsFetch()
         allowed: list[tuple[str, str, str]] = []
         for kind, doc_token, url in refs:
-            if scopes.isdisjoint(DOCX_SCOPES):
+            needed = (DOCX_SCOPES,) if kind == 'docx' else (WIKI_SCOPES, DOCX_SCOPES)
+            if any(scopes.isdisjoint(group) for group in needed):
                 result.reauthorize = True
                 result.partial = True
                 continue
@@ -153,6 +156,19 @@ class FeishuDocsFetcher:
         return result
 
     def _load(self, kind, doc_token, token, deadline):
+        if kind == 'wiki':
+            data = self._get(WIKI_NODE_PATH, {'token': doc_token,
+                                              'obj_type': 'wiki'}, token, deadline)
+            node = data.get('node')
+            if not isinstance(node, dict):
+                raise _Unavailable('invalid_wiki_node')
+            obj_type = node.get('obj_type')
+            obj_token = node.get('obj_token')
+            if obj_type != 'docx' or not isinstance(obj_token, str) \
+                    or not DOC_TOKEN.fullmatch(obj_token):
+                raise _Unavailable('unsupported_wiki_object')
+            title = node.get('title') if isinstance(node.get('title'), str) else ''
+            return title, self._raw_content(obj_token, token, deadline)
         return '', self._raw_content(doc_token, token, deadline)
 
     def _raw_content(self, doc_token, token, deadline):

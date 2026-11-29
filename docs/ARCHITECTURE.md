@@ -39,7 +39,7 @@
 
   ① 小A 对 bot："入会 <会议号|链接>"，bot 经内部API 转给 advisor
   ② 首次/失效：advisor 返回授权链接 → bot 转发小A → 浏览器OAuth → 回调auth → token云端保存
-  ③ advisor 校验（用 auth 提供的 user token 读日历）：会议存在 + 小A 是组织者 + 时间窗；事件描述及其中的飞书 docx 文档正文顺带存为会话材料（文档抓取 best-effort，失败不阻塞建会）
+  ③ advisor 校验（用 auth 提供的 user token 读日历）：会议存在 + 小A 是组织者 + 时间窗；事件描述及其中的飞书 docx/wiki 文档正文顺带存为会话材料（文档抓取 best-effort，失败不阻塞建会）
   ④ 通过：advisor 建会 + 铸流令牌 + 监督器自动consume → bot 下发 recorder 命令 → 小A 粘贴执行
   ⑤ 音频上行（流令牌鉴权，int16/16k/mono，每路约 32 KB/s；每条音频源一条 WS 连接）
   ⑥ ⑦ ⑧ ⑨ 均为云内调用；⑩ = 云内 localhost API：bot↔advisor、advisor↔auth
