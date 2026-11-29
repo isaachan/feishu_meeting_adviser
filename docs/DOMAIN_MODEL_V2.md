@@ -3,6 +3,8 @@
 > 2026-11-16。与 [服务状态机草案](SERVICE_STATE_MACHINES_V2.md) 配套，**非数据库建表图，也非现有实现**。实线表示业务关联/归属，虚线表示仅以契约引用的跨服务对象；类名用英文便于对照代码，中文释义及约束见图下。小A/小C是飞书 Context 的角色，session owner 是会参谋 Context 的角色；C 是配置的启动能力，**不是与 A/B 互斥的用户类型**。
 >
 > **2026-11-16 更新：目标规则已冻结至 [STATE_MACHINES](STATE_MACHINES.md) v2（含 schema v5 落地形态）**；本文 I5 中「`owner_revoked` 是否封禁再申请待确认」已定为**允许重新申请**（新行重审），与冻结版冲突处以冻结版为准。
+>
+> **2026-11-29 即时会议补充**：`MeetingInstance` 支持无日历事件的即时会议，`calendarEventKey = adhoc/<vc_meeting_id>`，`meetingInstanceKey = "{meeting_no}|adhoc/{vc_meeting_id}|{vc_start_unix}"`；`calendarOrganizer` 对应 VC 主持人，supervisor 准入要求当前在会。冻结口径见 [STATE_MACHINES v2.2](STATE_MACHINES.md) 与 CONTRACT_ADVISOR_API v2.12。
 
 ```mermaid
 classDiagram
@@ -121,9 +123,9 @@ classDiagram
 
 | # | 约束（草案） | 放在哪个领域边界执行 |
 |---|---|---|
-| I1 | `MeetingInstance` 按**会议号 + 会议时区 + 当地日期 + 当日场次**唯一；同号跨天或同日不同场次是不同实例。时区/日期须来自同一权威日历 occurrence（不能随 A/C 的展示时区变），场次绑定其稳定 ID 或固定排期开始时刻，不按请求顺序计数。每实例**任一时刻最多 1 个未结束 AdvisorSession**；ended 历史行可多条（v0.5/v2.1：ended 后可在场次时间窗内重新入会，新建 session）。 | advisor 持久化部分唯一键（仅非 ended）与原子抢占；验证改期、跨时区、跨日和重复日历事件的归一化规则 |
-| I2 | 小A/小C 是飞书 Context 身份；session 只有 **1 个 advisor owner / controller**：合资格 A 或名单内且在该场邀请名单的 C，谁先成功创建谁拥有。该 owner 审批订阅、收默认回答、使用自身查询凭据；**已确认在会后离会 → paused、同一 owner 回会 → running**。日历组织者若不是 owner，其进出不改 phase，且**不能订阅或接手该 session**。owner 创建时尚未入会不能直接算“离会”。一个人不能在同一 session 同时扮演 owner 和 subscriber。 | advisor 准入/审批/通知/身份与查询凭据；只有 owner 的在会观测驱动暂停/恢复 |
-| I3 | `SupervisorGrant.loginName` 以 `kai.han` 形式由 admin 配置，须解析到惟一稳定 `User.openId` 才生效；名单内 C 必须属于**该场日历邀请名单**（或本人是组织者），不要求在创建 session 时已进入实时会议。 | admin 写入/advisor 鉴权；可考虑保存原始录入值和解析时间作审计 |
+| I1 | `MeetingInstance` 按**会议号 + 会议时区 + 当地日期 + 当日场次**唯一；同号跨天或同日不同场次是不同实例。时区/日期须来自同一权威日历 occurrence（不能随 A/C 的展示时区变），场次绑定其稳定 ID 或固定排期开始时刻，不按请求顺序计数。**即时会议无日历 occurrence，按 `adhoc/<vc_meeting_id>` 锚定。** 每实例**任一时刻最多 1 个未结束 AdvisorSession**；ended 历史行可多条（v0.5/v2.1：ended 后可在场次时间窗内重新入会，新建 session；即时会议在 VC 会议仍进行期间重开）。 | advisor 持久化部分唯一键（仅非 ended）与原子抢占；验证改期、跨时区、跨日和重复日历事件的归一化规则 |
+| I2 | 小A/小C 是飞书 Context 身份；session 只有 **1 个 advisor owner / controller**：合资格 A 或名单内且在该场邀请名单的 C，谁先成功创建谁拥有；即时会议为 VC 主持人，或名单内且当前在会的 supervisor。该 owner 审批订阅、收默认回答、使用自身查询凭据；**已确认在会后离会 → paused、同一 owner 回会 → running**。日历组织者若不是 owner，其进出不改 phase，且**不能订阅或接手该 session**。owner 创建时尚未入会不能直接算“离会”（即时会议创建时即在会）。一个人不能在同一 session 同时扮演 owner 和 subscriber。 | advisor 准入/审批/通知/身份与查询凭据；只有 owner 的在会观测驱动暂停/恢复 |
+| I3 | `SupervisorGrant.loginName` 以 `kai.han` 形式由 admin 配置，须解析到惟一稳定 `User.openId` 才生效；名单内 C 必须属于**该场日历邀请名单**（或本人是组织者），日历会议不要求在创建 session 时已进入实时会议；即时会议必须当前在会。 | admin 写入/advisor 鉴权；可考虑保存原始录入值和解析时间作审计 |
 | I4 | 同一 `User` 在任一时刻最多 **1 条 active SessionClaim**，不论 kind=controller/subscriber；历史 claim 与订阅申请可多条。**以非 ended 会话为范围、requested 即占位**；denied/本人退订/审批超时释放，session paused/draining 时已存在的归属仍占位，ended 后全部释放。 | advisor 原子事务与唯一约束；不是 bot 端内存检查 |
 | I5 | 每个会话同一用户至多 1 个当前订阅；再次申请创建新 `SubscriptionRequest`（新 requestNo），不恢复终态旧行。`subscriber_cancelled` 或审批 `expired` 可以再申请，**必须重新审批**；`owner_revoked` 是否封禁再申请待确认。审批等待须有持久化 deadline，避免 requested 永久占位；仅 `approved` 的收件人进入新回答 fan-out。 | advisor 订阅域与 outbox 同事务；旧行仍可审计 |
 | I6 | `CaptureRun.state` 只有 `not_recording`/`recording` 两个用户可见值；一个采集运行绑定**一个 session**和执行用户。session 建成即 `running`，即使飞书会议尚未开始也允许音频进入；GUI 停录仅使其回 `not_recording`，不使 session `paused`。可在连续 900 秒无上行到期前选择同一 `running` session 重开；到期转 `draining` 后不得再开。`paused/draining/ended` 暂不接收新音频。当前基线每 `(session, source)` 仅 1 条活连接。 | GUI/recorder + advisor ingest 准入；`source_conflict` 拒绝冲突 |

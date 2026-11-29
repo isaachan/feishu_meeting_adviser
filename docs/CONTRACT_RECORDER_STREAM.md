@@ -1,6 +1,6 @@
 # Recorder 流式接入契约（recorder ↔ advisor ingest）
 
-状态：v1 于 2026-11-10 冻结（阶段 0.2）。**v1.1（2026-11-16，SM-01）**：新增错误码 `session_paused`（§3.4）、明确多段采集（§2.5）与 900 秒计时只认真实音频帧（§4.4）；`protocol=1` 不变，属兼容扩展。客户端为 `recorder`（WS 推流），服务端为 `advisor` 的 ingest 网关。变更需 bump `protocol` 版本并同步两侧实现与测试。上游设计：[ARCHITECTURE](ARCHITECTURE.md) D2/D3；语义来源：旧 [CONTRACT_RECORDER_INPUT](CONTRACT_RECORDER_INPUT.md)（幂等/确认）与旧 [CONTRACT_STT_STREAM](CONTRACT_STT_STREAM.md)（WS 形态/断连）；会话 phase 语义见 [STATE_MACHINES](STATE_MACHINES.md) v2。
+状态：v1 于 2026-11-10 冻结（阶段 0.2）。**v1.1（2026-11-16，SM-01）**：新增错误码 `session_paused`（§3.4）、明确多段采集（§2.5）与 900 秒计时只认真实音频帧（§4.4）；`protocol=1` 不变，属兼容扩展。**v1.2（2026-11-29）**：支持即时会议绑定，`event` 可为 `adhoc/<vc_meeting_id>`（无日历事件），校验与普通绑定一致；`protocol=1` 不变。客户端为 `recorder`（WS 推流），服务端为 `advisor` 的 ingest 网关。变更需 bump `protocol` 版本并同步两侧实现与测试。上游设计：[ARCHITECTURE](ARCHITECTURE.md) D2/D3；语义来源：旧 [CONTRACT_RECORDER_INPUT](CONTRACT_RECORDER_INPUT.md)（幂等/确认）与旧 [CONTRACT_STT_STREAM](CONTRACT_STT_STREAM.md)（WS 形态/断连）；会话 phase 语义见 [STATE_MACHINES](STATE_MACHINES.md) v2。
 
 ## 1. 传输与基线
 
@@ -27,7 +27,7 @@
 | `session_id` | str | 是 | advisor 建会分配的会话标识（云端命名空间，无 `local:` 前缀） |
 | `stream_token` | str | 是 | 流令牌；校验会话存在、令牌匹配、未过期未吊销 |
 | `source` | str | 是 | `loopback` \| `mic`；mic 连接须额外携带 `speaker`（字幕说话人标签，默认"本机"） |
-| `event` | str | 是 | 绑定的日历事件 `<calendar_id>/<event_id>`，与会话建会时的绑定一致，否则 `bad_binding` |
+| `event` | str | 是 | 绑定的会议事件 `<calendar_id>/<event_id>`，与会话建会时的绑定一致，否则 `bad_binding`；即时会议为 `adhoc/<vc_meeting_id>` |
 | `resume` | bool | 是 | `false` = 采集起始；`true` = 断线重连续传（第 4 节） |
 | `first_sequence` | int | 是 | 本连接将发送的第一帧的 `sequence` |
 | `wall_clock_at` | str | 是 | `first_sequence` 帧的采集墙钟（RFC3339），作为该源时间锚点 |
@@ -224,7 +224,7 @@ recorder real --session <session_id> --event '<calendar_id>/<event_id>' \
 | 参数 | 必填 | 格式/字符集 | 说明 |
 |---|---|---|---|
 | `--session` | 是 | `[A-Za-z0-9-]{6,64}`，云端分配 | 会话 id（advisor 命名空间，**无** `local:` 前缀） |
-| `--event` | 是 | `<cal_id>/<event_id>`，各段 `[A-Za-z0-9_.@~-]{1,256}`，至少一段斜杠分隔（2026-11-11 本地实测修正：真实日历 ID 可含 `.@~`，事件 ID 可自带 `/`，段间以 `/` 分隔逐段校验） | 建会时绑定的日历事件，与 ingest 校验一致（`bad_binding`） |
+| `--event` | 是 | `<cal_id>/<event_id>`，各段 `[A-Za-z0-9_.@~-]{1,256}`，至少一段斜杠分隔（2026-11-11 本地实测修正：真实日历 ID 可含 `.@~`，事件 ID 可自带 `/`，段间以 `/` 分隔逐段校验） | 建会时绑定的会议事件；即时会议为 `adhoc/<vc_meeting_id>`，与 ingest 校验一致（`bad_binding`） |
 | `--url` | 是 | `ws://<host>:8400/ingest` | ingest 端点；v1 明文 ws |
 | `--token` | 是 | `[A-Za-z0-9_-]{16,128}` | 流令牌，仅绑定本会话，短期 |
 | `--mic` | 否 | 开关 | 显式开启本机麦克风；默认不采集（隐私优先） |

@@ -3,6 +3,8 @@
 > 2026-11-16。基于新增小C、单会议/单人归属和可重复订阅的业务输入及后续澄清。**设计稿，尚未改现行冻结契约或代码。**配套领域类图见 [DOMAIN_MODEL_V2](DOMAIN_MODEL_V2.md)。`running` 只表示**会参谋已就绪、允许采集**，不表示飞书会议已开始、GUI 正在录音或 STT/模型服务健康。
 >
 > **2026-11-16 更新：目标规则已冻结至 [STATE_MACHINES](STATE_MACHINES.md) v2 与 CONTRACT_ADVISOR_API v2.0 / CONTRACT_RECORDER_STREAM v1.1 / CONTRACT_AUTH v1.6**；本文遗留待定项已按 [TODO_STATEM_MACHINES](../TODO_STATEM_MACHINES.md) SM-00 决策收口：paused 在途任务**立即作废**；paused **接收**新订阅申请；owner 回会后 GUI **不自动**重开采集；owner 撤销后**允许**重新申请（下文「暂按旧规则禁止」口径作废）；`requested` 本人**可撤回**；提前建会 900 秒报废**接受**。本文与冻结版冲突处，以冻结版为准。
+>
+> **2026-11-29 即时会议补充**：无日历事件的会议实例以 `adhoc/<vc_meeting_id>` 锚定，`meetingInstanceKey = "{meeting_no}|adhoc/{vc_meeting_id}|{vc_start_unix}"`；准入以 VC 实时会议证明“主持人”或“名单内 supervisor 且当前在会”，无日历时间窗。冻结口径见 [STATE_MACHINES v2.2](STATE_MACHINES.md) 与 CONTRACT_ADVISOR_API v2.12。
 
 ## 0. 开始建模前：遗漏、歧义与本稿处理
 
@@ -35,7 +37,7 @@
 
 ## 2. Advisor session 生命周期
 
-目标态：`running ↔ paused → draining → ended`；`running` 也可直接进入 `draining`，`ended` 终态。小A/小C是飞书会议 Context 的角色：小A是日历组织者，小C是受 admin 授权的邀请参与者或组织者；**advisor session owner** 属于会参谋 Context，A/C 中谁先成功建会就由谁担任，之后归属不随飞书组织者加入而转移。C 是 owner 时，日历组织者不能另建同场 session，也不作为 C 的订阅者或接管采集/审批。飞书会议是否开始、owner 是否在会、GUI 是否录音是三个独立事实。会议尚未开始但 session 已就绪时，仍为 `running`，可以接收音频；即使实际没有可用语音，也不据此改变 phase。
+目标态：`running ↔ paused → draining → ended`；`running` 也可直接进入 `draining`，`ended` 终态。小A/小C是飞书会议 Context 的角色：小A是日历组织者（即时会议为 VC 主持人），小C是受 admin 授权的邀请参与者、组织者，或即时会议中当前在会的 supervisor；**advisor session owner** 属于会参谋 Context，A/C 中谁先成功建会就由谁担任，之后归属不随飞书组织者加入而转移。C 是 owner 时，日历组织者不能另建同场 session，也不作为 C 的订阅者或接管采集/审批。飞书会议是否开始、owner 是否在会、GUI 是否录音是三个独立事实。会议尚未开始但 session 已就绪时，仍为 `running`，可以接收音频；即使实际没有可用语音，也不据此改变 phase。即时会议无日历事件，起止与 owner 在会状态只能来自 VC 观测；观测不可用时仍由 900 秒无音频兜底。
 
 ```mermaid
 stateDiagram-v2
@@ -50,7 +52,7 @@ stateDiagram-v2
 
 | 当前 phase | 事件 | 目标 phase | 守卫 / 幂等 / 副作用（草案） |
 |---|---|---|---|
-| 无 | 合资格 A 或名单内 C 入会 | `running` | A 是日历组织者、C 在邀请名单（或本人是组织者）；校验 `meetingInstanceKey` 非 ended 唯一、用户当前归属唯一，原子抢占并写库，首位成功者是不可随意转移的 session owner；ended 历史不阻塞（v0.5） |
+| 无 | 合资格 A 或名单内 C 入会 | `running` | A 是日历组织者（即时会议为 VC 主持人）、C 在邀请名单（或本人是组织者；即时会议为名单内且当前在会）；校验 `meetingInstanceKey` 非 ended 唯一、用户当前归属唯一，原子抢占并写库，首位成功者是不可随意转移的 session owner；ended 历史不阻塞（v0.5） |
 | `running` | 查询确认该 session owner 原先在会、现在离会 | `paused` | 不以组织者身份代替 owner；创建时未入会、在会未知、API 暂不可达/音频中断/GUI 停录均不算“离会”；音频与在途任务处置另议 |
 | `paused` | 查询确认**同一** session owner 回会 | `running` | 沿用同一 session、订阅与上下文；GUI 是否自动重启采集待定 |
 | `running/paused` | 连续 900 秒无上行音频 | `draining` | 与飞书会议是否已开始、GUI 曾否采集无关；空闲窗内停录再开同一 `running` session 可续用；900 秒结束当前 session，场次时间窗内可重新入会（v0.5） |
@@ -79,7 +81,7 @@ stateDiagram-v2
 
 ## 4. 订阅、身份与用户归属
 
-小C 是**可启动能力**（admin 中以 `kai.han` 形式配置的名单），不是飞书会议的主持人身份；A/B/C 不是三个互斥的账号类型。同一个用户可能是某会议的组织者、另一会议的受邀参与者，同时是全局名单内 C；其在 advisor 的单 session 归属仍应受唯一约束。C 的准入以**日历邀请名单**（或本人组织者）证明参与资格，不要求已实时进入会议。应把 `kai.han` 解析为稳定的飞书 `open_id`，不能用展示名作权限主键；匹配不到/多匹配应拒绝或待人工处理，移除名单后的已启动 session 如何处理待定。
+小C 是**可启动能力**（admin 中以 `kai.han` 形式配置的名单），不是飞书会议的主持人身份；A/B/C 不是三个互斥的账号类型。同一个用户可能是某会议的组织者、另一会议的受邀参与者，同时是全局名单内 C；其在 advisor 的单 session 归属仍应受唯一约束。C 的准入以**日历邀请名单**（或本人组织者）证明参与资格，日历会议不要求已实时进入会议；**即时会议没有日历邀请名单，C 必须当前在该 VC 会议中**。应把 `kai.han` 解析为稳定的飞书 `open_id`，不能用展示名作权限主键；匹配不到/多匹配应拒绝或待人工处理，移除名单后的已启动 session 如何处理待定。
 
 | 当前申请状态 | 事件 | 结果（草案） | 唯一归属 / 分发 |
 |---|---|---|---|

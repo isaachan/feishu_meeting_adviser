@@ -3,13 +3,15 @@
 > **v2（2026-11-16，SM-01）**：落实 [REQUIREMENTS v0.4](REQUIREMENTS.md) 与 [SERVICE_STATE_MACHINES_V2](SERVICE_STATE_MACHINES_V2.md)/[DOMAIN_MODEL_V2](DOMAIN_MODEL_V2.md) 的业务口径（决策记录见 [TODO_STATEM_MACHINES](../TODO_STATEM_MACHINES.md) SM-00）。v1 的 `recording` 更名 `running` 并新增 `paused`；订阅新增 `expired`/`subscriber_cancelled`/`owner_revoked` 且撤销后可重申；会话按会议实例唯一；draining 有绝对截止时间。本文是 advisor 实现与测试的对照规格；API 错误码见 [CONTRACT_ADVISOR_API](CONTRACT_ADVISOR_API.md) §1.1；ingest 侧错误码见 [CONTRACT_RECORDER_STREAM](CONTRACT_RECORDER_STREAM.md) §3.4。变更需同步本文与两侧契约。
 >
 > **v2.1（2026-11-25）**：推翻「每实例一生一个 session / 误结束不可逆」——实例唯一性改为**仅约束未结束会话**；`ended` 后可在本场日历时间窗内重新入会（新建独立 session，见 §1.4）。draining 期间仍拒绝重开。schema v12 把实例键与 VC id 的唯一索引改为 partial（非 ended）。
+>
+> **v2.2（2026-11-29）**：支持无日历事件的即时会议。实例键使用 `"{meeting_no}|adhoc/{vc_meeting_id}|{vc_start_unix}"`，以 VC 会议 ID 锚定；owner 为 VC 主持人（`host_user`/`is_host`），或 admin 名单 enabled 且**当前在该会议中**的 supervisor。即时会议无日历时间窗，会议起止与 owner 在会状态由 VC 观测驱动，观测不可用时仍由 900 秒无音频兜底。
 
 ## 0. 术语与全局不变量
 
-- **会议实例（meeting instance）**：一场具体会议 = 会议号 + 权威日历 occurrence。`meeting_instance_key = "{meeting_no}|{event_calendar_id}|{event_id}|{occurrence_start_unix}"`，四段全部取自**同一权威 occurrence**（经 owner 用户 OAuth 读到的日历事件实例）；`occurrence_start_unix` 为该场次固定排期开始时刻。同号跨天、同日两场、跨时区均产生不同 key。
-- **每实例至多 1 个未结束 session**；draining 期间不可重开；`ended` 后可在本场日历时间窗内重新入会，新建立一个独立 session（§1.4），旧 ended 行作为历史保留。
+- **会议实例（meeting instance）**：一场具体会议。日历会议 = 会议号 + 权威日历 occurrence，`meeting_instance_key = "{meeting_no}|{event_calendar_id}/{event_id}|{occurrence_start_unix}"`，各段全部取自**同一权威 occurrence**（经 owner 用户 OAuth 读到的日历事件实例）；`occurrence_start_unix` 为该场次固定排期开始时刻，同号跨天、同日两场、跨时区均产生不同 key。**即时会议（无日历事件）** = 会议号 + VC 会议 ID，`meeting_instance_key = "{meeting_no}|adhoc/{vc_meeting_id}|{vc_start_unix}"`，event 绑定为 `adhoc/<vc_meeting_id>`。
+- **每实例至多 1 个未结束 session**；draining 期间不可重开；`ended` 后可在本场日历时间窗内重新入会（即时会议在 VC 会议仍进行期间重开），新建立一个独立 session（§1.4），旧 ended 行作为历史保留。
 - **`ended` 是单个 session 的终态，不是实例的终态**（v2.1）：无音频 900 秒使当前 session 结束，但实例可重开；重开不继承旧订阅与材料。
-- **session owner**：合资格小A（该 occurrence 的日历组织者）或合资格小C（admin 名单 enabled + 该场日历邀请名单命中——直接受邀或为受邀群组成员（CONTRACT_ADVISOR_API v2.6）——或本人组织者），先到先得、创建后固定不变。日历组织者不是 owner 时，对该 session 无任何权限（不能接管、不能订阅、其离会不影响 phase）。
+- **session owner**：合资格小A（日历会议的 occurrence 组织者，或即时会议的 VC 主持人）或合资格小C（admin 名单 enabled + 该场日历邀请名单命中——直接受邀或为受邀群组成员（CONTRACT_ADVISOR_API v2.6）——或本人组织者；即时会议则为名单 enabled 且当前在会），先到先得、创建后固定不变。日历组织者不是 owner 时，对该 session 无任何权限（不能接管、不能订阅、其离会不影响 phase）。
 - **单人单占位（SessionClaim）**：任一用户在**非 ended** 会话上至多 1 条 active claim（kind=controller 或 subscriber）；订阅 `requested` 即占位。denied / subscriber_cancelled / expired / owner_revoked / ended 释放；paused / draining 不释放。
 - **所有时限为配置项**（§5），除无音频 **900 秒**为业务定值外，其余默认值为工程初始值，不构成业务定值。
 - `uncertain` 不伪装已送达；`sent` 不可撤回；迟到结果不复活任何终态。
@@ -54,7 +56,7 @@
 
 ### 1.4 实例重开（v2.1）
 
-- 触发：同实例最近一次 session 已 `ended`，owner 再次 `POST /sessions`，且仍满足准入链与日历时间窗（`start-30min ~ end+30min`）。
+- 触发：同实例最近一次 session 已 `ended`，owner 再次 `POST /sessions`，且仍满足准入链与日历时间窗（`start-30min ~ end+30min`；即时会议无时间窗，要求 VC 会议仍在进行）。
 - 语义：**不迁移、不复活**旧 ended 行；新建 session（新 `session_id`、流令牌、controller claim、outbox、材料、`idle_timeout_at` 重新起算）。旧转录/回答/订阅历史只读保留。
 - 唯一性：`meeting_instance_key` 与 `vc_meeting_id` 的唯一索引只覆盖 `running/paused/draining`（schema v12）；同一实例允许多条 ended 历史行，但任意时刻至多 1 个未结束 session。
 - draining：同实例存在 draining session 时，`POST /sessions` 返回 `409 instance_draining`（提示稍后再试），不解锁重开。
