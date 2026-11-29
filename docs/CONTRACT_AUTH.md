@@ -1,5 +1,7 @@
 # Auth 服务契约（OAuth 凭据托管）
 
+> **v1.10（2026-11-29，知识库节点 scope）**：请求集合新增 `wiki:node:read`（飞书「查看知识空间节点信息」权限，用于 advisor 解析会议描述中的 `/wiki/` 链接并进一步读取其 docx 正文）；`wiki:wiki:readonly` 仍不请求（应用未申请）。BASE 校验下限不变，存量凭据不受影响。
+>
 > **v1.9（2026-11-28，移除知识库 scope）**：请求集合移除 `wiki:wiki:readonly`（飞书应用未申请知识库权限）；advisor 同步只抓取描述中的 `/docx/` 链接。BASE 校验下限不变，存量凭据不受影响。
 >
 > **v1.8（2026-11-28，admin-site 登录）**：`/authorize/start` 的发现式登录扩展 `intent:"admin:login"`（`open_id` 必须缺省）。回调成功后不再渲染页面，而是 302 到 admin-site 回调（默认 `<base_url>/admin/oauth/callback`，可用 `auth serve --admin-callback-url` 覆盖；本地开发为 `http://127.0.0.1:8390/oauth/callback`），由 admin-site 校验自身 state cookie、调用 `/authorize/status` 读取身份并按 `ADMIN_USERS` 白名单决定是否建会话。其他 intent（`gui:login`、`join:*`、`prompt-studio`、集成床 `bed`）行为完全不变；回归用例见 `auth/tests/test_api.py`。additive，存量消费方不受影响。
@@ -30,7 +32,7 @@
 | 刷新 | `https://accounts.feishu.cn/oauth/v3/token` |
 | 身份 | `https://open.feishu.cn/open-apis/authen/v1/user_info` |
 
-- scopes（v1.7）：**BASE**（校验下限，存量与刷新必须满足）= `calendar:calendar:read`、`calendar:calendar.event:read`、`offline_access`；**请求集合**（授权/换取/刷新时实际申请）= BASE + `vc:meeting.meetingevent:read`（用户版，用于 advisor 会话观测轮询）+ `docx:document:readonly`（用于建会时读取会议描述中的飞书 docx 文档作为背景材料；`wiki` 知识库权限未申请，不请求）。凭据记录校验（换取/刷新/读取）只要求 ⊇ BASE，多出的 scope 允许；因此新增 scope 不使存量凭据失效。**存量凭据没有新增的文档 scope**：advisor 侧检测到缺失时降级为只带会议描述建会，并给组织者发一次重新授权提示（1 小时去重），不阻塞入会。
+- scopes（v1.10）：**BASE**（校验下限，存量与刷新必须满足）= `calendar:calendar:read`、`calendar:calendar.event:read`、`offline_access`；**请求集合**（授权/换取/刷新时实际申请）= BASE + `vc:meeting.meetingevent:read`（用户版，用于 advisor 会话观测轮询）+ `docx:document:readonly` + `wiki:node:read`（用于建会时读取会议描述中的飞书 docx 文档及 `/wiki/` 知识库节点作为背景材料；`wiki:wiki:readonly` 未申请，不请求）。凭据记录校验（换取/刷新/读取）只要求 ⊇ BASE，多出的 scope 允许；因此新增 scope 不使存量凭据失效。**存量凭据没有新增的文档 scope**：advisor 侧检测到缺失时降级为只带会议描述建会，并给组织者发一次重新授权提示（1 小时去重），不阻塞入会。
 - redirect URI 必须与飞书应用后台注册值**精确匹配**（`https://<域名>/oauth/callback`）。
 - **红线**：user_access_token/refresh_token 绝不进入 IM 文本、不下发 laptop；内部 API 响应仅给 advisor，用后不留存。**v1.1 起红线同样覆盖 NSDP token（§8）。**
 - **v1.1**：`GET /credentials/{open_id}/token` 接受 `?provider=feishu|nsdp`（缺省 feishu，向后兼容）；飞书响应 `{access_token, expires_at, scopes}`，NSDP 响应 `{token, updated_at}`。

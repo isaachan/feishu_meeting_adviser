@@ -11,7 +11,8 @@ GUI_LOGIN_INTENT = 'gui:login'
 ADMIN_LOGIN_INTENT = 'admin:login'
 ADMIN_CALLBACK_PATH = '/admin/oauth/callback'
 BASE_SCOPES = ('calendar:calendar:read', 'calendar:calendar.event:read', 'offline_access')
-SCOPES = BASE_SCOPES + ('vc:meeting.meetingevent:read', 'docx:document:readonly')
+SCOPES = BASE_SCOPES + ('vc:meeting.meetingevent:read',
+                        'docx:document:readonly', 'wiki:node:read')
 MAX_FILE_BYTES = 65_536
 DEFAULT_STATE_TTL_S = 600
 DEFAULT_PORT = 8381
