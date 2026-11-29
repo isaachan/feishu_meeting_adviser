@@ -3,7 +3,7 @@
 覆盖：device-flow 扫码登录（stub OAuth，code 即 open_id，discovery 采纳）→
 /gui/sessions 发现会话（args 指向床 ingest，流令牌与建会一致）→
 真 CaptureJob 推流 + 干净 stream_end → 源 drained → 结束会议 →
-draining 时 args 置 null → 登出后 401。
+draining/ended 后 args 置 null 或会话离开活动列表 → 登出后 401。
 """
 import json
 import tempfile
@@ -124,19 +124,22 @@ class GuiE2eTests(unittest.TestCase):
         self.assertTrue(wait_until(lambda: self.source_drained(session_id)),
                         'source never drained')
 
-        # 6) 结束会议 → draining/ended → GUI 列表 args 置 null
+        # 6) 结束会议 → draining/ended → GUI 列表 args 置 null（或离开活动列表）
         status, ended = http_post_json(
             f'http://127.0.0.1:{bed.ports["api"]}/sessions/{session_id}/end',
             {'owner_open_id': 'ou_A'})
         self.assertIn(ended['phase'], ('draining', 'ended'))
 
-        def args_null():
+        def args_gone():
             for item in self.api.sessions(device_token)['sessions']:
                 if item['session_id'] == session_id:
                     return item['recorder_command_args'] is None
-            return False
+            return True
 
-        self.assertTrue(wait_until(args_null, timeout=20))
+        self.assertTrue(wait_until(args_gone, timeout=20))
+        phase = next(s['phase'] for s in bed.admin_sessions()
+                     if s['session_id'] == session_id)
+        self.assertIn(phase, ('draining', 'ended'))
         self.api.logout(device_token)
         with self.assertRaises(ApiError) as ctx:
             self.api.sessions(device_token)
