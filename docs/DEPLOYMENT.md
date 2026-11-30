@@ -129,3 +129,10 @@ scripts/prod-down.sh --drain --timeout 600
 各服务初始版本均为 `0.1.0`，版本唯一来源为对应组件的 `pyproject.toml`。修改组件时递增其版本，提交后重新部署；`prod-up.sh` 会打印每个服务的已安装版本，也可执行例如 `.venv-prod/advisor/bin/advisor --version`。`deployed-commit` 与版本一起用于定位部署代码。
 
 切换域名时，修改已有 `scripts/prod.env` 的 `PUBLIC_BASE_URL` 和 `INGEST_URL`，同步更新飞书回调配置及 GUI 服务器地址，停机后重新部署；需要 HTTPS 时还需配置 nginx TLS 和证书，并同步更新客户端地址。
+
+
+## Bot 对话改版部署补充（2026-11-30）
+
+部署前在 `scripts/prod.env` 设置独立的 `BOT_LLM_BASE_URL`、`BOT_LLM_MODEL`、`BOT_LLM_API_KEY`，供应商需支持 tools/tool_calls；不会复用 OPENCODE_AUTH。生产 Bot 数据路径为 `data/prod/bot/dialogue.sqlite3`，父目录 700、文件 600。备份 advisor 数据库和 Bot 数据库；advisor 启动自动迁移至 schema 14。迁移后不要直接启动只支持旧 schema 的 advisor，回滚需恢复匹配的备份。
+
+飞书自建应用另需在回调配置中开启卡片回传交互长连接，并发布应用版本；普通消息事件订阅保持长连接。部署后实际走查列表 item 入会、授权后继续、订阅审批、暂停／恢复、最终停止和 Markdown reply。完整新行为与数据边界见 [BOT_DIALOGUE.md](BOT_DIALOGUE.md)。代码落地不代表已经配置真实供应商或完成生产发布。

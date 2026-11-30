@@ -10,6 +10,7 @@ source "$ENV_FILE"
 
 : "${AUTH_FEISHU_APP_ID:?}" "${AUTH_FEISHU_APP_SECRET:?}"
 : "${BOT_APP_ID:?}" "${BOT_APP_SECRET:?}"
+: "${BOT_LLM_BASE_URL:?}" "${BOT_LLM_MODEL:?}" "${BOT_LLM_API_KEY:?}"
 : "${ADMIN_USERS:?请设置 ADMIN_USERS（逗号分隔的飞书 user_id）}"
 : "${STT_MODEL_DIR:?请设置 STT_MODEL_DIR（模型下载见 docs/LOCAL_TESTING.md）}"
 [ -d "$STT_MODEL_DIR" ] || { echo "STT_MODEL_DIR 不存在: $STT_MODEL_DIR"; exit 1; }
@@ -17,7 +18,7 @@ REMOTE_BACKEND="${REMOTE_BACKEND:-fake}"
 AUTH_BASE_URL="${AUTH_BASE_URL:-http://127.0.0.1:8381}"
 NOAM_BIN="${NOAM_BIN:-$HOME/.local/bin/noam}"   # NSDP 查询（gateway --noam-bin）
 DECISION_OUTPUT="${DECISION_OUTPUT:-decision-v2}" # decision-v1 | decision-v2（v2 reply 为受限 Markdown）
-BOT_RICH_TEXT="${BOT_RICH_TEXT:-1}"              # 1 开启飞书富文本渲染，0 全纯文本
+BOT_RICH_TEXT="${BOT_RICH_TEXT:-1}"              # 听会 reply 的 Markdown；控制卡片始终可交互
 
 # 对外可达地址：默认自动探测本机 IP（en0 -> en1），可用 HOST_IP 覆盖。
 # 服务全部绑定 0.0.0.0，录制器/调试可从局域网其它机器通过 ws://$HOST_IP:8400/ingest 连入。
@@ -97,8 +98,10 @@ start advisor 8380 "$VENV/bin/advisor" serve --data-dir "$DATA/advisor" \
 BOT_NO_PROXY="${no_proxy:-},${NO_PROXY:-},feishu.cn,.feishu.cn"
 start bot     -    env BOT_APP_ID="$BOT_APP_ID" BOT_APP_SECRET="$BOT_APP_SECRET" \
                      BOT_RICH_TEXT="$BOT_RICH_TEXT" \
+                     BOT_LLM_BASE_URL="$BOT_LLM_BASE_URL" BOT_LLM_MODEL="$BOT_LLM_MODEL" \
+                     BOT_LLM_API_KEY="$BOT_LLM_API_KEY" \
                      no_proxy="$BOT_NO_PROXY" NO_PROXY="$BOT_NO_PROXY" \
-  "$VENV/bin/bot" serve --advisor-url http://127.0.0.1:8380
+  "$VENV/bin/bot" serve --advisor-url http://127.0.0.1:8380 --database "$DATA/bot/dialogue.sqlite3"
 
 start admin   8390 "$VENV/bin/admin-site" serve --advisor-url http://127.0.0.1:8380 \
   --logs-dir "$DATA/logs" --host 127.0.0.1 --port 8390

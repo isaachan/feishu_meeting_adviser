@@ -99,3 +99,34 @@ class BotControlTests(unittest.TestCase):
         self.assertEqual(self.control.notifications(now=230), [])
         self.assertEqual(self.store.db.execute('SELECT state FROM bot_notifications').fetchone()[0],
                          'uncertain')
+
+    def test_approval_notification_uses_known_applicant_identity(self):
+        self.store.upsert_user('ou_B',user_id='kai.han',name='Kai Han')
+        self.enqueue_join()
+        self.api.bot_control.execute('join-1')
+        self.api.create_subscription({'subscriber_open_id':'ou_B','meeting_no':'123456789'})
+        notice=next(n for n in self.control.notifications(now=100)
+                    if n['kind']=='subscription.requested')
+        self.assertEqual(json.loads(notice['payload'])['subscriber_display'],'kai.han')
+
+    def test_v13_pending_subscription_notice_migrates_without_loss(self):
+        self.enqueue_join()
+        self.api.bot_control.execute('join-1')
+        sid=self.store.list_sessions()[0]['session_id']
+        with self.store.unit_of_work() as tx:
+            tx.connection.execute(
+                "INSERT INTO outbox(uuid,session_id,kind,content,evidence,generation,created_ns,"
+                "answer_uuid,channel,recipient_id,state) VALUES "
+                "('legacy-notice',?,'subscription_notice','已获同意','{}',0,100000000000,"
+                "'legacy-notice','im','ou_B','pending')",(sid,))
+            tx.connection.execute('PRAGMA user_version=13')
+        path=self.store.path
+        self.store.close()
+        self.store=SessionStore(path)
+        row=self.store.db.execute(
+            "SELECT * FROM bot_notifications WHERE uuid='legacy-notice'").fetchone()
+        self.assertEqual(row['state'],'pending')
+        self.assertEqual(row['recipient'],'ou_B')
+        self.assertEqual(json.loads(row['payload'])['text'],'已获同意')
+        self.assertEqual(self.store.db.execute(
+            "SELECT state FROM outbox WHERE uuid='legacy-notice'").fetchone()[0],'cancelled')

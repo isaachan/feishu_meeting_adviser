@@ -288,6 +288,7 @@ class TestBed:
     def stop(self):
         if self.service is not None:
             self.service.stop_polling()
+            self.service.store.close()
         if self.stt is not None:
             self.stt.stop()
         for _name, proc, log in self.processes:

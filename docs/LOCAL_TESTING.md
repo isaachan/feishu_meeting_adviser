@@ -75,3 +75,12 @@ scripts/local-down.sh        # 停止
 - 本地假模型（`REMOTE_BACKEND=fake`）不产生真实"参谋"内容；切真实 GLM 用 `REMOTE_BACKEND=opencode`。
 - 手机浏览器完成授权需要 auth 可从手机可达（本地栈不满足；正式部署走域名/TLS 反代）。
 - 日历校验按事件 `vchat.meeting_url` 中的 9 位号匹配——日历里没有视频会议链接的事件无法通过会议号入会。
+
+
+## Bot 对话与卡片（2026-11-30）
+
+在 `scripts/local.env` 独立配置 `BOT_LLM_BASE_URL`、`BOT_LLM_MODEL`、`BOT_LLM_API_KEY`；模型需支持 Chat Completions 的 tools/tool_calls。与 REMOTE_BACKEND、OpenCode 模型及凭据无关。local-up 现在检查这些变量，Bot 数据位于 `data/bot/dialogue.sqlite3`。
+
+飞书后台启用卡片回传交互长连接并发布应用。私聊发送一句自然语言，从单张列表卡片点击入会；缺授权时完成页面授权，再点「检查并继续」。检查对应会议 item 更新、入会结果、暂停／恢复和最终停止通知，以及听会 reply 的 Markdown。不要同时开启同应用的 study 探针。
+
+离线集成验收：`.venv-local/bin/python -m unittest discover -s integrations -p test_bot_dialogue.py -v`。该用例调用本地模型 API 桩，不依赖真实模型供应商或飞书账户。

@@ -1374,10 +1374,13 @@ class SessionStore:
                 'request_no': row['request_no'], 'state': 'requested',
                 'session_id': session_id, 'title': session['title'],
                 'meeting_no': session['meeting_no'], 'owner_open_id': session['owner_open_id']})
+            profile = tx.connection.execute(
+                'SELECT user_id,name FROM users WHERE open_id=?',(subscriber_open_id,)).fetchone()
+            display = ((profile['user_id'] or profile['name']) if profile else None) or subscriber_open_id
             emit(tx, 'subscription.requested', [session['owner_open_id']], {
                 'request_no': row['request_no'], 'session_id': session_id,
                 'meeting_no': session['meeting_no'], 'title': session['title'],
-                'subscriber_open_id': subscriber_open_id,
+                'subscriber_open_id': subscriber_open_id, 'subscriber_display':display,
                 'approval_deadline_at': moment + approval_ttl_s}, session_id=session_id,
                  event_id=f'subscription:{row["request_no"]}:requested', now=moment)
             previous = ({'request_no': latest['request_no'], 'state': latest['state']}

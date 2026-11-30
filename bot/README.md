@@ -1,90 +1,51 @@
-# 会参谋 bot（IM 控制面 / 通知面）
+# 会参谋 Bot
 
-飞书里的"会参谋"机器人：组织者用它指挥会议辅助（入会/审批/收尾），参会者用它申请
-接收回答。指令为规则解析，**不进 LLM**；业务全部经 advisor 内部 API（CONTRACT_ADVISOR_API）。
+飞书里的会议控制与通知入口：自然语言由独立 LLM API 理解；会议列表、入会、审批、状态和授权流程使用 schema 2.0 交互卡片。Bot 只处理原有会议控制与订阅业务，不提供通用聊天、会议内容问答、Jira 或版本计划查询。
 
-## 用户指令手册
+## 用户使用
 
-### 组织者（小A）
+首次私聊 Bot 后，点击「会议列表」「当前状态」「我的订阅」进入。
 
-| 指令 | 说明 |
-|---|---|
-| `会议列表`（或 `会议`） | 列出近期 7 天内带视频会议链接的日历会议（会议号/时间/是否组织者/是否进行中），可直接复制会议号入会 |
-| `入会 <9位会议号>` 或 `入会 <会议链接>` | 开始服务一场会议。首次使用会先收到授权链接，浏览器完成飞书授权后**重发一次**即可 |
-| `结束会议 [会议号]` | 停止辅助，云端排空收尾；不带会议号=最近一场进行中的会话 |
-| `状态` | 查看各进行中会话的阶段、模型状态与订阅列表 |
-| `同意 [编号]` / `拒绝 [编号]` | 审批参会者的订阅申请。**不带编号=最新一条待审批**；带编号（如 `同意 #7`）精确指定 |
-| `撤销 [编号]` | 撤销已批准的订阅（对方立即停收）。只有一条时直接撤销；多条会列出编号供选择 |
+- 会议列表在**一张卡片**中展示多个会议 item，各有「入会」和「申请订阅」按钮；每页 5 项，可翻页／刷新。
+- 入会建立会参谋会话。卡片区分会话已建立与客户端是否采集，用户仍需开启会参谋客户端。
+- 授权卡片提供授权链接和「检查并继续」，完成授权后无需重输会议号。
+- 负责人收到订阅申请卡片，点击同意／拒绝。申请人批准后从下一条回答起接收，不补发历史。
+- 在当前状态或我的订阅中，点击停止、撤销、撤回申请或取消订阅。停止会参谋不结束飞书会议。
+- 暂停／恢复、停止中／已停止、入会结果和订阅结果主动通知；听会模型的 reply 继续按受限 Markdown 展示。
 
-**关于编号（#N）**：参会者申请订阅时，bot 会私聊你：
+也可自然表达「下午有哪些会」「加入第二个」「现在工作了吗」。没有旧规则指令分支；模型不可用时，已展示的卡片和通知仍然工作。context 保留最近两小时，候选会议顺序单独保存十分钟；过期目标通过刷新重新选择。
 
-> 有参会者申请接收会议《周会》的会参谋回答。
-> 回复「同意 #7」或「拒绝 #7」。
-
-`#7` 就是这条申请的编号（全局唯一递增），`状态` 里也能看到（如 `#7 已批准`）。
-
-### 参会者（小B，什么都不用装）
-
-| 指令 | 说明 |
-|---|---|
-| 任何**包含 9 位会议号或会议链接**的消息（如"我想收到会议 123456789 的信息"） | 向组织者申请订阅该会议的回答；组织者批准后，从**下一条**回答起同时收到（仅前向，不补发历史） |
-| `取消订阅 [会议号]`（或 `退订`） | 自助退订；只有一条订阅时不用带会议号 |
-
-订阅被组织者撤销后不可再申请（终态）；被拒绝后可重新申请，会生成新编号走新审批。
-
-### 一次完整流程（示例）
-
-```
-小A：会议列表
-bot ：《周会》 会议号 123456789 · 11-12 14:00-15:00 · 你是组织者
-小A：入会 123456789
-bot ：（首次）请点击授权链接完成登录…          ← 浏览器完成授权
-小A：入会 123456789
-bot ：已入会《周会》，在 laptop 终端粘贴执行：recorder real …
-     （另开终端执行该命令，开始听会）
-小B：我想收到会议 123456789 的信息
-bot →小A：有参会者申请…回复「同意 #7」或「拒绝 #7」
-小A：同意
-bot ：已批准订阅 #7，之后的回答将同时发送给对方。
-小A：结束会议
-bot ：正在排空收尾（draining），在途回答发完即结束。
-```
-
-## 运维
+## 运行配置
 
 ```bash
 pip install -e '.[dev]'
-BOT_APP_ID=cli_xxx BOT_APP_SECRET=xxx bot serve --advisor-url http://127.0.0.1:8380
-# 富文本回答（受限 Markdown → 飞书 interactive 卡片；失败自动回退纯文本）
-BOT_RICH_TEXT=1 bot serve --advisor-url http://127.0.0.1:8380  # 默认已开启
-# 本地全栈一键起停见 ../scripts/local-up.sh（docs/LOCAL_TESTING.md）
-
-ruff check src tests && pyright
-python -m unittest discover -s tests -v   # 51 项
+export BOT_APP_ID='cli_...'
+export BOT_APP_SECRET='...'
+# 使用支持 tools/tool_calls 的 Chat Completions 供应商，独立于 llm-gateway/OpenCode：
+export BOT_LLM_BASE_URL='https://your-provider.example/v1'
+export BOT_LLM_MODEL='your-tool-calling-model'
+export BOT_LLM_API_KEY='...'
+bot serve --advisor-url http://127.0.0.1:8380 --database ../data/bot/dialogue.sqlite3
 ```
 
-富文本开关：`--rich-text/--no-rich-text`，默认读 `BOT_RICH_TEXT`（开启）。关闭时所有
-消息按纯文本发送；开启后仅 `format=markdown` 的 outbox 行走卡片渲染，审批/状态等
-bot 本地文案仍为纯文本。方言与回退规则见
-[docs/FEISHU_RICH_TEXT_REPLY.md](../docs/FEISHU_RICH_TEXT_REPLY.md)。
+`BOT_LLM_BASE_URL` 是 API 根路径，客户端追加 `/chat/completions`。生产使用 HTTPS；本地桩允许 loopback HTTP。模型凭据不会从 OpenCode auth.json 继承。
 
-Jira 工单链接：设置 `JIRA_URL` 与白名单 `JIRA_PROJECT_KEYS`（如
-`NT3VFTVDR,NT2`）后，Markdown 回答里的裸工单号 `NT3VFTVDR-123` 会渲染成
-`https://<jira>/browse/NT3VFTVDR-123` 链接；仅包含一个白名单工单号的行内代码也会转成
-链接。已有链接、其他行内代码和未列入白名单的工单号保持不变，纯文本消息不处理。
-两个变量均可由 `--jira-url` /
-`--jira-project-keys` 覆盖。
+可选：`BOT_DATABASE`、`BOT_PROMPT_FILE`；CLI 可调整 `--llm-timeout`（默认 15 秒）和 `--context-seconds`（默认 7200，最大 7200）。数据库父目录需 700、文件 600，单个数据库只运行一个 Bot 进程。正常停止会等待 worker 退出，重启恢复未完成的任务。
 
-前置：飞书自建应用开通机器人能力、IM 权限、事件订阅（**长连接**方式）订阅
-`im.message.receive_v1`；详细配置见 `../docs/LOCAL_TESTING.md`。
-使用 SOCKS 代理时长连接依赖 `python-socks`；升级已有环境后重新执行上面的
-`pip install`，或运行 `scripts/local-up.sh` 自动补齐依赖。
-本地一键启动会让 bot 直连 `feishu.cn`，避免 macOS 系统代理造成长连接握手超时。
-单独启动 bot 时，如遇此问题，可在启动命令前设置
-`no_proxy="${no_proxy:-},feishu.cn,.feishu.cn"`。
+`BOT_RICH_TEXT`／`--rich-text` 默认开启，控制普通听会 reply 的 Markdown 渲染；交互控制卡片始终保留按钮。仍支持 `JIRA_URL`、`JIRA_PROJECT_KEYS` 的白名单工单链接渲染。
 
-## 边界
+飞书自建应用需启用机器人、IM 发送权限、`im.message.receive_v1` 长连接事件，以及**回调配置 → 卡片回传交互 → 长连接**。配置后发布新版本。技术依据见 [卡片回调 study](../studies/feishu-card-callback/README.md)。同一应用避免同时运行验证探针和生产 Bot。
 
-- bot 无业务持久状态（重启只影响投递时延）；业务事实都在 advisor。
-- 用户消息（含闲聊）不进入会议模型上下文；闲聊/自由问答为 v1 非目标（TODO T2 待评审）。
-- 审批请求通知尽力投递；已批准的回答分发走 outbox，可靠（sent/uncertain 语义见契约）。
+## 可靠性与测试
+
+业务状态、可恢复操作和关键事件通知由 advisor 持久化；Bot 独立保存对话与卡片状态。通知不参与会议排空，暂停／停止不会误取消关键通知。明确拒收可重试，网络结果未知记为 `uncertain`，保留审计，不盲目重发。
+
+```bash
+ruff check src tests
+pyright
+python -m unittest discover -s tests -v
+# 仓库根目录：
+python -m unittest discover -s integrations -v
+```
+
+完整职责、状态、数据保留与验收说明见 [Bot 对话设计](../docs/BOT_DIALOGUE.md)。

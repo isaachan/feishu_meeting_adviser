@@ -1,3 +1,5 @@
+> 2026-11-30 更新：展示层已统一为 schema 2.0 卡片，正文仍遵循 reply-md-v1。业务按钮与可靠通知见 [BOT_DIALOGUE.md](BOT_DIALOGUE.md)；下文早期版本的卡片 JSON 和“本期不做按钮”是历史设计。
+
 # 飞书富文本回答设计（reply-md-v1）
 
 状态：已实现（2026-11-22 立项并落地）。实现要点：gateway 接受 `decision-v1|v2`

@@ -1,3 +1,5 @@
+> 2026-11-30 Bot 交互重设计已落地，当前控制面与通知契约见 [BOT_DIALOGUE.md](BOT_DIALOGUE.md)。下文历史流程中的文字指令入口已由自然语言与卡片按钮替代。
+
 # 架构 · 方案 C（v0.4 草案）
 
 > 入会凭据门（2026-11-14）：建会或复用前检查组织者的飞书 OAuth、NSDP token 和 Jira PAT；缺什么一次性发相应授权/提交链接，完成后重发入会。飞书 GUI 授权共用同一身份凭据；NSDP/Jira 仅检查已提交，查询时验活。会中查询失败不暂停其他判断。
@@ -17,7 +19,7 @@
       小A 的 laptop                        云端服务器（单机 · 五个独立部署节点）             飞书云
 ┌─────────────────────────┐      ┌───────────────────────────────────────────────┐     ┌─────────────┐
 │ 飞书客户端               │      │ bot（IM 控制面 · 通知面）                       │     │             │
-│  · 开会（音频输出）       │◄─────┼─ ④recorder命令 · ⑪回答 · ⑫审批请求 IM ─────────┼────►│  会参谋bot   │
+│  · 开会（音频输出）       │◄─────┼─ ④入会结果卡片 · ⑪回答 · ⑫审批请求 IM ─────────┼────►│  会参谋bot   │
 │  · 与bot聊天（①入会指令） │      │  · 指令解析 · 订阅审批交互                      │  ①④ │  (自建应用   │
 │  · 浏览器完成OAuth ②     │      │  · outbox 待发IM 拉取/回写                     │  ⑪⑫ │   长连接)    │
 │                         │      │ ──── ⑩ 内部API（localhost）─────────────────── │     │             │
@@ -34,17 +36,17 @@
    只在飞书里和bot说话           │  · 用户凭据按 open_id 隔离，云端保存             │
    （消息经飞书云路由至bot）      │ stt-server（内网WS）⑥⑦                          │
                                  │ llm-gateway（内网HTTP）⑧ └ OpenCode(GLM) 沙箱  │
-   ④ 小A 粘贴执行recorder命令    └───────────────────────────────────────────────┘
+   ④ 小A 打开客户端开始采集    └───────────────────────────────────────────────┘
       → ⑤ 音频持续上行
 
   ① 小A 对 bot："入会 <会议号|链接>"，bot 经内部API 转给 advisor
   ② 首次/失效：advisor 返回授权链接 → bot 转发小A → 浏览器OAuth → 回调auth → token云端保存
   ③ advisor 校验（用 auth 提供的 user token 读日历）：会议存在 + 小A 是组织者 + 时间窗；事件描述及其中的飞书 docx/wiki 文档正文顺带存为会话材料（文档抓取 best-effort，失败不阻塞建会）
-  ④ 通过：advisor 建会 + 铸流令牌 + 监督器自动consume → bot 下发 recorder 命令 → 小A 粘贴执行
+  ④ 通过：advisor 建会 + 铸流令牌 + 监督器自动consume → Bot 发送会话已建立卡片 → 小A 打开客户端采集
   ⑤ 音频上行（流令牌鉴权，int16/16k/mono，每路约 32 KB/s；每条音频源一条 WS 连接）
   ⑥ ⑦ ⑧ ⑨ 均为云内调用；⑩ = 云内 localhost API：bot↔advisor、advisor↔auth
-  ⑪ bot 从 advisor outbox 拉取待发行并发送（回答 IM，uuid 幂等）；⑫ 订阅审批请求 IM（bot 直接发，不走 outbox，不承诺可靠投递）
-  订阅/审批/会话状态全部落在 advisor 会话域；bot 无业务持久状态
+  ⑪ bot 从 advisor outbox 拉取待发行并发送（回答 IM，uuid 幂等）；⑫ 订阅审批请求与关键状态通知由 advisor 独立持久队列可靠投递
+  订阅/审批/会话状态与关键事件落在 advisor；bot 独立持久化对话、任务和卡片快照
 ```
 
 ## 2. 模块职责与边界
@@ -53,7 +55,7 @@
 |---|---|---|---|
 | `recorder` | 小A 的 laptop | 流令牌（短期，仅本会话）、断线缓冲、整场原始音频 | 不做 OAuth/选会（已上云）、不做 STT、不做业务判断、不上传音频外任何内容 |
 | `advisor` | 云端（独立节点） | 会话、字幕、材料、模型任务、决策 outbox、订阅/审批、组织者/时间窗校验结果 | 不持有用户 OAuth 凭据（经 auth API 取）；不碰飞书 IM；不直接执行模型（调 gateway）；不自建 STT |
-| `bot` | 云端（独立节点） | IM 会话去重等运行时态（无业务持久状态） | 不落业务状态；业务操作全经 advisor 内部 API；指令解析不进 LLM |
+| `bot` | 云端（独立节点） | 对话、任务、卡片快照（私有 SQLite） | 独立直接 LLM API；业务事实和可靠通知由 advisor 管理 |
 | `auth` | 云端（独立节点） | 用户 OAuth 凭据（按 open_id 隔离）、授权会话（state/一次性码） | 不做业务校验（组织者/时间窗校验在 advisor）；不碰 IM |
 | `stt-server` | 云端（内网） | 识别器实例（短生命周期） | 不鉴权（内网模式）、不落任何业务状态 |
 | `llm-gateway` | 云端（内网） | 远程任务、执行实例、短期结果 | 不感知用户/会议语义（沿用旧契约不变） |
@@ -76,15 +78,15 @@ laptop 对云端只有一种入口：ingest WS（流令牌鉴权）。**每条�
 ### D3 鉴权是 Day 1 需求（凭据两类，用户凭据全在云端、由 auth 保管）
 
 - **用户 OAuth 凭据**（user_access_token/refresh_token）：由独立的 **auth 节点**经飞书授权页获取并**按 open_id 云端保存、云端刷新**（换取/刷新/一次性 refresh 轮转语义沿用旧 recorder oauth.py，redirect URI 指向 auth 的 HTTPS 回调）。advisor 经 auth 的内部 API 获取有效 token，用后不留存；**bot 不直连 auth**——凭据缺失/失效时 advisor 在建会响应中携带授权链接，由 bot 转发小A（小A 全程不接触 token 明文）。组织者/时间窗校验由 advisor 执行（用 auth 提供的 token 读日历，规则照抄旧 stt-server v2）。
-- **会话流令牌**（短期、仅绑定单一 session）：advisor 在建会时铸造，经 bot 以 IM 命令文本下发，recorder 在 ingest WS 建连时出示，会话结束即失效。
+- **会话流令牌**（短期、仅绑定单一 session）：advisor 在建会时铸造，经已登录 GUI 的受限 API 交给客户端，recorder 在 ingest WS 建连时出示，会话结束即失效。
 - **红线：user_access_token 绝不进入 IM 命令文本**（聊天记录是泄露面）；laptop 不保存任何用户凭据。
 - stt-server / llm-gateway 保持内网无认证。
 
 ### D4 bot 是独立部署节点，兼控制面与通知面
 
-- **控制面**：小A 的全部操作经 bot 指令（`入会/结束会议/审批/撤销/状态`）。指令解析 v1 规则式（会议号/链接解析沿用旧 `parse_meeting_reference` 语义），**不进 LLM**；解析结果经 advisor 内部 API 触发会话操作。
+- **控制面**：私聊自然语言经独立 LLM API 解析为有限业务意图，按钮直接进入业务操作入口。会议列表为单张多 item 卡片；无旧指令分支。对话 context 与听会模型完全分离。
 - **通知面**：outbox 的 IM 行仍由 advisor 会话域持有并走原状态机；bot 作为 IM 传输执行者，经内部 API **拉取待发行、回写发送结果**（sent/uncertain）。原 `recipients` 静态配置的等价物 = 订阅表中 `(session, state='approved')` 的集合：组织者行在建会时自动写入，小B 行经审批写入。每条决策 fan-out 落 outbox 多行（`local` 行恒存为事实来源 + 每收件人一行 IM 行），发送状态机、幂等 UUID、失败 uncertain 人工裁决——全部沿用旧 advisor outbox 语义。
-- bot 无业务持久状态，重启不影响会话域；bot 短暂下线仅意味着通知/审批延迟。
+- Bot 独立保存近期对话、任务、卡片动作与候选顺序；advisor 保存 `bot_operations` 和 `bot_notifications`。业务事件随状态变更原子落盘，Bot 重启后恢复 pending；未知投递保持 uncertain。关键通知不参与会议回答排空。
 
 ### D5 可靠性语义平移，不降级
 
@@ -106,7 +108,7 @@ laptop 对云端只有一种入口：ingest WS（流令牌鉴权）。**每条�
                                 └─ 有效 ──► ③读日历校验（存在+组织者+时间窗）
                                             ├─ 不通过 ──► bot 告知原因，止
                                             └─ 通过 ──► 建会 + 铸流令牌 + 监督器启动consume
-                                                        ──④ recorder 命令 IM 小A ──► 粘贴执行 ──► ⑤音频上行
+                                                        ──④ 入会结果卡片 IM 小A ──► 客户端采集 ──► ⑤音频上行
 ```
 
 ### 4.1 回答分发（S2/S3 主链路）

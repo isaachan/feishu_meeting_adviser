@@ -130,7 +130,7 @@ class BotService:
             # Deterministic recovery task; the callback itself performs no network I/O.
             self.store.enqueue(
                 "expired:" + event_id,
-                self.scope(operator),
+                self.store.latest_scope(operator, self.scope(operator)),
                 operator,
                 "",
                 "button",
@@ -155,6 +155,11 @@ class BotService:
         task = self.store.claim()
         if task is None:
             return False
+        if self.clock() - task["created_at"] > 600:
+            self._finish_error(
+                task, view("操作已过期", "这项请求已超过有效时间，请刷新后重新选择。")
+            )
+            return True
         actor, scope = task["actor"], task["scope"]
         value = json.loads(task["input"])
         history, snapshot, revision = self.store.context(scope)
@@ -293,7 +298,14 @@ class BotService:
         if name in WRITES:
             operation_id = str(uuid5(NAMESPACE_URL, "bot-operation:" + task["task_id"]))
             self.store.remember_operation(operation_id, task)
-            self.advisor.enqueue_operation(operation_id, task["actor"], name, args)
+            accepted = self.advisor.enqueue_operation(
+                operation_id, task["actor"], name, args
+            )
+            if accepted.get("state") != "pending":
+                return view(
+                    "操作已处理",
+                    "这项操作已经处理过，请查看当前状态或已收到的结果通知。",
+                ), None
             return view(
                 "正在入会" if name == "join" else "正在处理",
                 "已接收操作，完成后会通知你，无需重复提交。",

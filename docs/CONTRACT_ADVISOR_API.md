@@ -166,7 +166,7 @@
 - 会议号解析到唯一实例的 `running`/`paused` 会话才受理（v2：**paused 也受理**，已定 2026-11-16）；未命中 / draining / ended → `not_found`（bot 回"未找到该会议或会议已结束"）。
 - 申请人在任何**非 ended** 会话已有归属（owner/订阅，`requested` 也算占位）→ `claim_conflict`（STATE_MACHINES §3.1）。
 - `request_no`（即 #rN）**全局唯一**、单调递增，advisor 分配；`approval_deadline_at`（Unix 秒）为持久化审批截止，到期未决自动 `expired`。
-- 审批请求的 IM 投递由 bot 直接完成（不走 outbox，不承诺可靠投递——bot 离线期间申请可丢，小B 重发即可）。
+- 审批请求随申请创建写入独立 `bot_notifications` 队列，由 Bot claim 后投递；离线积压 pending，未知结果保留 uncertain，见 §11。
 - 新申请响应附 `subscriber_display`：飞书 `user_id` 优先，缺失时用姓名，最后回退 `subscriber_open_id`；仅供审批通知显示。已存在申请的幂等响应不含该字段。
 - `title` / `meeting_no`（v2.10，2026-11-25）：供 bot 审批通知展示会议归属；`meeting_no` 恒为请求中的 9 位会议号。
 
@@ -206,8 +206,8 @@
 |---|---|
 | 仅前向，不回溯 | §5.1 approve 只影响后续决策的 fan-out 集合 |
 | 小B 只收回答，非字幕/录音 | outbox 行仅 `kind=reply` 的 IM 投递（§7） |
-| 小B 消息不进模型上下文 | 订阅面无任何写会话上下文的资源 |
-| 审批请求不承诺可靠投递 | §4.1 bot 直发，不走 outbox |
+| 小B 消息不进听会模型上下文 | Bot 对话 context 独立；订阅面不写听会上下文 |
+| 审批请求与结果可靠通知 | §4.1／§11 独立持久队列，不参与回答收尾 |
 | 已批准分发走 outbox，可靠 | §7 pending/result 状态机 |
 | approved 再申请幂等 | §6.1 |
 | denied / expired / subscriber_cancelled / owner_revoked 再申请 | §6.2/§6.3 一律新行新 request_no、重新审批 |
@@ -327,7 +327,7 @@ v1 中「revoked 终态再申请 → 409」作废（已定 2026-11-16）；旧 `
 
 - 会话集（v2）：该 open_id 名下全部**非 ended** 会话，按 `started_at` 倒序——`running`（含完整 `recorder_command_args`，可启动采集）；`paused`（`recorder_command_args` 为 `null`，GUI 展示"owner 离会暂停中"，**不自动重开**，恢复 running 后用户手动重新开始采集）；`draining`（`null`，仅展示）。args 组装复用建会逻辑（§2），白名单与 CONTRACT_RECORDER_STREAM 附录 A 一致。
 - 鉴权：device_token 未知/不匹配 → 401 `bad_token`（GUI 引导重新扫码）。
-- 红线：**响应不得含任何用户 OAuth 凭据**；流令牌 `st-xxx` 本就要下发 laptop 内存（与 bot 渲染命令下发同级受信面，v1 接受，见 §8.5）。
+- 红线：**响应不得含任何用户 OAuth 凭据**；流令牌 `st-xxx` 本就要下发 laptop 内存（仅由已登录客户端读取，不进入 Bot 卡片，见 §8.5）。
 
 ### 8.4 `POST /gui/logout` —— 注销设备（Bearer）
 
@@ -456,3 +456,26 @@ v1 中「revoked 终态再申请 → 409」作废（已定 2026-11-16）；旧 `
 ## 10. 版本
 
 API v1（响应体保留 `"api": 1` 字段位，首版不强制）；v1.1 NSDP 门；v1.2 GUI 面（§8）；v1.3 运维面（§9）；v1.4 §9.1 身份目录与订阅列表（依赖 CONTRACT_AUTH v1.3）；**v2.0（2026-11-16）状态机 v2**：phase 更名/新增 `paused`、实例唯一建会、单人单占位、订阅新状态与重申/撤回、§9.3/§9.4 supervisor 名单面、GUI §8.3 paused 展示；v2.1（2026-11-17）§9.4 bare login 优先按飞书 `user_id`（CONTRACT_AUTH v1.7）解析，email 兜底保留；**v2.2（2026-11-17）§9.5 运行时配置面：`idle_timeout_s` 运维可配（仅新会话生效）**（additive）；**v2.3（2026-11-18）§9.6 会话文字记录导出面：`GET /admin/sessions/{id}/transcript`（human STT final + LLM 回答，additive）**；**v2.4（2026-11-18）§2/§3.0 循环日程 occurrence 解析：RRULE 本地展开、同系列归并、实例 id `<uid>_<start>` 绑定（additive，响应结构不变）**；**v2.5（2026-11-18）§2 小C 邀请名单按场经 attendees 接口拉取（additive）**；**v2.6（2026-11-19）§2 邀请名单扩展为直接参与人 ∪ 受邀群组成员（chat_members 按场展开，additive）**；**v2.7（2026-11-19）§9.7 会话任务耗时导出面：`GET /admin/sessions/{id}/timings`（gateway 阶段 + advisor 衔接点，additive）**；**v2.8–v2.11（2026-11-20 ~ 2026-11-25）订阅展示/通知补充、NSDP 取数路径移除、实例唯一性改为仅约束未结束会话**；**v2.12（2026-11-29）§2 即时会议（无日历事件）兜底、`meeting_kind`、`not_in_meeting`（additive）**。不兼容变更递增版本号并同步 bot/advisor/gui/admin-site 侧实现、测试与 `integrations/` 用例；v2.0 为同仓整体切换（单机 `local-up` 一次拉起全部节点），无 v1/v2 双轨窗口。
+
+
+## 11. Bot 对话控制面（v2.13，2026-11-30）
+
+Bot 独立直连模型，不走 inference gateway。以下内部 API 与既有端点一样只允许可信网络访问；actor 从飞书消息／卡片回调身份绑定，LLM 不能提供 actor。
+
+| 方法／路径 | 输入／输出 |
+|---|---|
+| POST `/bot/operations` | `{operation_id,actor,action,arguments}`；原子入队，返回 `{operation_id,state}`。同 ID 同内容幂等，换内容 409 `operation_conflict` |
+| GET `/bot/operations/pending` | `{operations:[...]}`；每次最多 10 项，同 actor 只暴露最早一项 |
+| POST `/bot/operations/{id}/execute` | `{}`；执行或恢复已记录 effect，返回 `{state}` |
+| GET `/bot/notifications/pending` | `{notifications:[...]}`；最多 10 项，含 uuid、event_id、recipient、session_id、kind、JSON 字符串 payload、state、created_at |
+| POST `/bot/notifications/{uuid}` | `{state,error?,message_id?}`；返回 `{claimed:bool}`，用于发送前 claim 与结果回写 |
+
+操作 action 仅 `join/end/subscribe/approve/deny/revoke/unsubscribe`。参数按 action 白名单校验；不接收任意工具或 endpoint。pending 操作 600 秒未开始且无 effect 时失败为 stale_card。终态 `succeeded/failed/authorization_required`；终态和对应结果通知同事务落盘。授权后通过新操作 ID 重试原目标。
+
+`GET /meetings` 每个可解析日历场次新增 `instance_key`。`POST /sessions` 的 `meeting_ref.instance_key` 可指定所选场次；经当前日历／VC 校验后不一致则 409 `stale_card`。订阅的 `session_id`／`instance_key` 同样可约束目标，旧场次不能误订新 session。
+
+事件包括 `operation.*`、`session.paused/running/draining/ended`、`subscription.requested/approved/denied/expired/owner_revoked` 和 `authorization.notice`。payload 是渠道无关业务数据；卡片仅由 Bot 构造。会议号、标题、申请编号均由真实资源提供。入会结果不包含流令牌或 recorder 参数。
+
+通知独立于原回答 outbox：`pending → sending → sent/uncertain`；明确拒收可从 sending 回 pending，至少 5 秒后重试。sending 超过 120 秒未落定则变 uncertain，不盲目重发。claim 采用条件更新，未成功 claim 的发送者不能投递。`sent` 后的来源卡片更新属于尽力展示，不影响通知事实。
+
+schema 14 迁移说明和 Bot 私有 context／卡片数据保留规则见 [BOT_DIALOGUE.md](BOT_DIALOGUE.md)。

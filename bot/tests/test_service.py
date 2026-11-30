@@ -300,6 +300,32 @@ class BotServiceTests(unittest.TestCase):
         self.bot.process_once()
         self.assertEqual(self.advisor.calls[0][3]["instance_key"], "occurrence-0")
 
+    def test_expired_card_recovery_keeps_tenant_dialogue(self):
+        self.bot.handle_message(
+            "ou_A", "看看会议", "tenant-message", tenant="tenant-one"
+        )
+        self.bot.process_once()
+        button = self.transport.replies[-1][1].view["items"][0]["actions"][0]
+        self.now = 701
+        self.click(button, event="expired-tenant")
+        task = self.store.claim()
+        self.assertEqual(task["scope"], self.bot.scope("ou_A", "tenant-one"))
+
+    def test_old_queued_text_cannot_join_a_later_occurrence_after_restart(self):
+        self.model.intent = Intent("join", meeting_ref="123456789")
+        self.bot.handle_message("ou_A", "开启 123456789", "old-queued-message")
+        self.now = 701
+        self.bot.process_once()
+        self.assertEqual(self.model.calls, [])
+        self.assertEqual(self.advisor.calls, [])
+        self.assertEqual(self.transport.replies[-1][1].view["title"], "操作已过期")
+
+    def test_recovered_already_completed_action_does_not_claim_still_processing(self):
+        self.model.intent = Intent("join", meeting_ref="123456789")
+        self.advisor.enqueue_operation = lambda *args: {"state": "succeeded"}
+        message = self.say("开启 123456789")
+        self.assertEqual(message.view["title"], "操作已处理")
+
     def test_same_message_deduplicated_and_context_isolated(self):
         self.say("我的会议", "ou_A")
         self.bot.handle_message("ou_A", "重复", "message-1")
