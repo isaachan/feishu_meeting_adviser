@@ -47,6 +47,15 @@ class RenderTests(unittest.TestCase):
         cleaned = sanitize_markdown('- 一级\n  - 二级\n  1. 三级')
         self.assertEqual(cleaned, '- 一级\n- 二级\n1. 三级')
 
+    def test_angle_bracket_link_target_survives_html_sanitizing(self):
+        cleaned = sanitize_markdown(
+            '<at id=all></at>见 [NT2-1](<https://jira.example.com/browse/NT2-1>)')
+        self.assertEqual(cleaned,
+                         '见 [NT2-1](https://jira.example.com/browse/NT2-1)')
+
+    def test_angle_bracket_unsafe_target_is_removed(self):
+        self.assertEqual(sanitize_markdown('[坏链](<javascript:alert>)'), '坏链')
+
     def test_overflow_falls_back_to_text(self):
         text = 'x' * (MAX_MARKDOWN_BYTES + 1)
         rendered = render(OutboundMessage(text, 'markdown'))
@@ -114,8 +123,30 @@ class JiraLinkifyTests(unittest.TestCase):
         text = '[NT2-1](https://jira.example.com/browse/NT2-1)'
         self.assertEqual(self.link(text), text)
 
-    def test_inline_code_is_untouched(self):
-        self.assertEqual(self.link('`NT2-1`'), '`NT2-1`')
+    def test_issue_key_in_inline_code_becomes_link(self):
+        self.assertEqual(self.link('跟踪 `NT2-1`。'),
+                         '跟踪 [NT2-1](https://jira.example.com/browse/NT2-1)。')
+
+    def test_other_inline_code_is_untouched(self):
+        for text in ('`UTF-8`', '`NT9-1`', '`nt2-1`', '`noam jira issue NT2-1`',
+                     '`prefixNT2-1`', '`NT2-1_suffix`'):
+            with self.subTest(text=text):
+                self.assertEqual(self.link(text), text)
+
+    def test_code_formatted_label_in_existing_link_is_untouched(self):
+        text = '[`NT2-1`](https://jira.example.com/browse/NT2-1)'
+        self.assertEqual(self.link(text), text)
+
+    def test_render_keeps_jira_links_across_reply_formatting(self):
+        expected = '[NT2-1](https://jira.example.com/browse/NT2-1)'
+        for text in ('NT2-1', '`NT2-1`', '**NT2-1**',
+                     '[NT2-1](<https://jira.example.com/browse/NT2-1>)'):
+            with self.subTest(text=text):
+                rendered = render(OutboundMessage(text, 'markdown'),
+                                  jira_url=self.base, jira_project_keys=self.keys)
+                self.assertEqual(rendered.msg_type, 'interactive')
+                self.assertIn(expected, card_text(rendered))
+                self.assertEqual(card_text(rendered).count('/browse/NT2-1'), 1)
 
     def test_bare_url_is_untouched(self):
         text = 'https://jira.example.com/browse/NT2-1'

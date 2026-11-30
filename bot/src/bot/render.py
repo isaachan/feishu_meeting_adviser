@@ -87,11 +87,12 @@ def sanitize_markdown(text: str, *, jira_url: str = '',
         return None
     cleaned = text.replace('\r\n', '\n').replace('\r', '\n')
     cleaned = _FENCE.sub('', cleaned)
-    cleaned = _HTML.sub('', cleaned)
     cleaned = _IMAGE.sub('', cleaned)
     cleaned = linkify_jira_keys(cleaned, jira_url=jira_url,
                                 project_keys=jira_project_keys)
     cleaned = _LINK.sub(_safe_link, cleaned)
+    # Normalize Markdown's <URL> link targets before stripping HTML tags.
+    cleaned = _HTML.sub('', cleaned)
     cleaned = _HEADING.sub(lambda match: f"**{match.group(1).strip()}**", cleaned)
     cleaned = _NESTED_LIST.sub('', cleaned)
     cleaned = _TABLE_SEPARATOR.sub('', cleaned)
@@ -107,22 +108,28 @@ def linkify_jira_keys(text: str, *, jira_url: str = '',
     """Wrap bare allowlisted Jira issue keys in Markdown links.
 
     ``project_keys`` is an explicit allowlist so lookalikes such as ``UTF-8``
-    stay untouched. Existing Markdown links, bare URLs and inline code are kept
-    verbatim to avoid double-linking or breaking code.
+    stay untouched. A code span containing only an issue key becomes a link;
+    other inline code, existing links and bare URLs are kept verbatim.
     """
     base = (jira_url or '').strip().rstrip('/')
     keys = tuple(key for key in (project_keys or ()) if key)
     if not base or not keys:
         return text
     prefixes = '|'.join(re.escape(key) for key in sorted(keys, key=len, reverse=True))
+    issue_key = rf'(?:{prefixes})-\d+'
     pattern = re.compile(
-        rf'(?P<kept>`[^`\n]*`|\[[^\]]*\]\([^)]*\)|https?://[^\s)\]]*)'
-        rf'|(?<![A-Za-z0-9_-])(?P<key>(?:{prefixes})-\d+)(?![A-Za-z0-9_-])')
+        rf'(?P<code>`[^`\n]*`)'
+        rf'|(?P<kept>\[[^\]]*\]\([^)]*\)|https?://[^\s)\]]*)'
+        rf'|(?<![A-Za-z0-9_-])(?P<key>{issue_key})(?![A-Za-z0-9_-])')
 
     def replace(match: re.Match) -> str:
         if match.group('kept') is not None:
             return match.group('kept')
         key = match.group('key')
+        if match.group('code') is not None:
+            key = match.group('code')[1:-1]
+            if not re.fullmatch(issue_key, key):
+                return match.group('code')
         return f'[{key}]({base}/browse/{key})'
 
     return pattern.sub(replace, text)
@@ -130,6 +137,8 @@ def linkify_jira_keys(text: str, *, jira_url: str = '',
 
 def _safe_link(match: re.Match) -> str:
     label, url = match.group(1), match.group(2)
+    if url.startswith('<') and url.endswith('>'):
+        url = url[1:-1]
     if not re.match(r'https?://', url, re.IGNORECASE):
         return label
     return f'[{label}]({url})'
