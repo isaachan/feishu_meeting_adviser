@@ -15,6 +15,7 @@ import time
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from .errors import StateError, StorageError
+from .control import SCHEMA as CONTROL_SCHEMA, emit, record_effect, session_event
 from .models import (Caption, MaterialState, SourceState,
                      caption_from_json, caption_to_dict, digest, epoch_ns)
 from .persistence import (DEFAULT_DRAIN_DEADLINE_S, SCHEMA, SCHEMA_VERSION,
@@ -27,7 +28,8 @@ from .sqlite import SQLiteDatabase
 SESSION_TABLES = {
     'sessions', 'inputs', 'context', 'jobs', 'outbox', 'session_materials',
     'sources', 'subscriptions', 'idempotency', 'gui_devices', 'users',
-    'session_claims', 'supervisor_grants', 'app_config'}
+    'session_claims', 'supervisor_grants', 'app_config',
+    'bot_operations', 'bot_notifications'}
 
 
 def _tables(db) -> set[str]:
@@ -229,6 +231,12 @@ def upgrade_schema(database: SQLiteDatabase) -> None:
                 'CREATE UNIQUE INDEX sessions_vc_meeting ON sessions(vc_meeting_id) '
                 "WHERE vc_meeting_id IS NOT NULL AND phase IN ('running','paused','draining')")
             db.execute('PRAGMA user_version=12')
+        version = 12
+    if version == 12:
+        with database.transaction():
+            for statement in CONTROL_SCHEMA:
+                database.connection.execute(statement.replace('CREATE TABLE ', 'CREATE TABLE IF NOT EXISTS ').replace('CREATE INDEX ', 'CREATE INDEX IF NOT EXISTS '))
+            database.connection.execute('PRAGMA user_version=13')
     # fresh (0/empty) and unknown versions are judged by require_schema
 
 
@@ -301,7 +309,7 @@ class SessionStore:
     def create_session(self, *, owner_open_id, meeting_no, title, event_calendar_id,
                        event_id, description='', documents=None, material_state=None,
                        idle_timeout_s=900, now=None, instance_key=None,
-                       organizer_open_id=None, vc_meeting_id=None):
+                       organizer_open_id=None, vc_meeting_id=None, operation_id=None):
         """STATE_MACHINES v2 S1: non-ended-instance creation with claim checks.
 
         Returns ``(session, existing)``. Raises StateError('session_claimed' |
@@ -393,6 +401,7 @@ class SessionStore:
             tx.connection.execute(
                 'INSERT INTO session_materials(session_id,body,loaded_ns) VALUES (?,?,?)',
                 (session_id, encode(material), int(moment * 1_000_000_000)))
+            record_effect(tx, operation_id, {'session_id': session_id})
         return self.session(session_id), False
 
     @_locked
@@ -482,7 +491,8 @@ class SessionStore:
             'ORDER BY request_no DESC LIMIT ?', (limit,))
         return [dict(row) for row in rows]
 
-    def set_phase(self, session_id, phase, *, now=None, drain_deadline_at=...):
+    def set_phase(self, session_id, phase, *, now=None, drain_deadline_at=...,
+                  reason='manual'):
         if phase not in SESSION_PHASES:
             raise StorageError('invalid session phase')
         moment = time.time() if now is None else now
@@ -504,6 +514,7 @@ class SessionStore:
                 'COALESCE(?,drain_deadline_at) WHERE session_id=?',
                 (phase, int(moment * 1_000_000_000) if phase == 'ended' else None,
                  deadline, session_id))
+            session_event(tx, session_id, phase, reason=reason, now=moment)
             if phase == 'ended':
                 tx.connection.execute(
                     "UPDATE subscriptions SET state='expired',closed_by='system',decided_ns=? "
@@ -547,10 +558,10 @@ class SessionStore:
                                   "AND state IN ('pending','running')", (session_id,))
             tx.connection.execute(
                 "UPDATE outbox SET state='cancelled',error='drain_deadline' "
-                "WHERE session_id=? AND state='pending'", (session_id,))
+                "WHERE session_id=? AND kind='reply' AND state='pending'", (session_id,))
             tx.connection.execute(
                 "UPDATE outbox SET state='uncertain',error='drain_deadline_inflight' "
-                "WHERE session_id=? AND state='sending'", (session_id,))
+                "WHERE session_id=? AND kind='reply' AND state='sending'", (session_id,))
             ns = int(now * 1_000_000_000)
             tx.connection.execute(
                 "UPDATE subscriptions SET state='expired',closed_by='system',decided_ns=? "
@@ -561,6 +572,7 @@ class SessionStore:
             tx.connection.execute(
                 "UPDATE sessions SET phase='ended',ended_ns=?,drain_diagnostics=? "
                 'WHERE session_id=?', (ns, encode(diagnostic), session_id))
+            session_event(tx, session_id, 'ended', reason=reason, now=now)
         return diagnostic
 
     # -- session observation input (STATE_MACHINES v2 §4; stub until SM-08) --
@@ -611,6 +623,9 @@ class SessionStore:
                 'drain_deadline_at=CASE WHEN ? IS NULL THEN drain_deadline_at ELSE ? END '
                 'WHERE session_id=?',
                 (target, confirmed, snap_at, deadline, deadline, session_id))
+            session_event(tx, session_id, target,
+                          reason='meeting_ended' if target == 'draining' else 'owner_presence',
+                          now=moment)
             if target == 'paused':
                 # 已定「立即作废」：在途任务作废、未发送回答取消（同事务）
                 tx.connection.execute(
@@ -1234,7 +1249,7 @@ class SessionStore:
         if self.inflight_jobs(session_id):
             return False
         pending = self.db.execute(
-            "SELECT 1 FROM outbox WHERE session_id=? AND state IN ('pending','sending') "
+            "SELECT 1 FROM outbox WHERE session_id=? AND kind='reply' AND state IN ('pending','sending') "
             'LIMIT 1', (session_id,)).fetchone()
         return pending is None
 
@@ -1297,7 +1312,7 @@ class SessionStore:
             return self._expire_due_requests(tx, moment, session_id=session_id)
 
     def create_subscription_request(self, session_id, subscriber_open_id, *, now=None,
-                                    approval_ttl_s: float = 1800):
+                                    approval_ttl_s: float = 1800, operation_id=None):
         """STATE_MACHINES v2 T1: requesting occupies the caller's single claim."""
         moment = time.time() if now is None else now
         ns = int(moment * 1_000_000_000)
@@ -1331,6 +1346,15 @@ class SessionStore:
                    ON CONFLICT(user_open_id,session_id) DO UPDATE SET
                      active=1, released_ns=NULL''',
                 (subscriber_open_id, session_id, ns))
+            record_effect(tx, operation_id, {
+                'request_no': row['request_no'], 'state': 'requested',
+                'session_id': session_id, 'title': session['title'],
+                'meeting_no': session['meeting_no'], 'owner_open_id': session['owner_open_id']})
+            emit(tx, 'subscription.requested', [session['owner_open_id']], {
+                'request_no': row['request_no'], 'session_id': session_id,
+                'meeting_no': session['meeting_no'], 'title': session['title'],
+                'subscriber_open_id': subscriber_open_id,
+                'approval_deadline_at': moment + approval_ttl_s}, session_id=session_id, now=moment)
             previous = ({'request_no': latest['request_no'], 'state': latest['state']}
                         if latest is not None else None)
         return {'request_no': row['request_no'], 'state': 'requested', 'existing': False,

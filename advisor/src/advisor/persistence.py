@@ -11,9 +11,10 @@ import sqlite3
 from uuid import NAMESPACE_URL, uuid5
 
 from .errors import StateError, StorageError
+from .control import SCHEMA as CONTROL_SCHEMA
 from .models import JobState, ReplyState
 
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 13
 
 # Synthetic calendar id for instant meetings that have no calendar event. The
 # recorder/ingest binding stays ``<calendar_id>/<event_id>``; for instant
@@ -105,6 +106,8 @@ SCHEMA = (
         open_id TEXT PRIMARY KEY, name TEXT, en_name TEXT, email TEXT, user_id TEXT,
         checked_ns INTEGER NOT NULL DEFAULT 0)''',
 )
+
+SCHEMA += CONTROL_SCHEMA
 
 SESSION_PHASES = ('running', 'paused', 'draining', 'ended')
 SESSION_TRANSITIONS = {('running', 'paused'), ('paused', 'running'),

@@ -171,6 +171,8 @@ class AdvisorApi:
         self.idle_timeout_s = idle_timeout_s
         self._gui_logins: dict = {}
         self._gui_lock = threading.Lock()
+        from .control_api import BotControlApi
+        self.bot_control = BotControlApi(self)
 
     def with_idempotency(self, key, action):
         if not key or not isinstance(key, str) or len(key) > 128:
@@ -228,7 +230,8 @@ class AdvisorApi:
         active = self.store.db.execute(
             "SELECT * FROM sessions WHERE owner_open_id=? AND meeting_no=? "
             "AND phase IN ('running','paused')", (owner, meeting_no)).fetchone()
-        if active is not None:
+        if active is not None and (not meeting_ref.get('instance_key')
+                or active['meeting_instance_key'] == meeting_ref['instance_key']):
             LOG.info('session reuse: session=%s meeting=%s owner=%s',
                      active['session_id'], meeting_no, owner)
             return self._session_response(dict(active), existing=True)
@@ -264,6 +267,11 @@ class AdvisorApi:
                 raise ApiError(409, 'not_invited',
                                'supervisor is not on this occurrence invite list')
 
+        expected_instance = meeting_ref.get('instance_key')
+        actual_instance = meeting_instance_key(
+            meeting_no, binding['event_calendar_id'], binding['event_id'], binding.get('start') or 0)
+        if expected_instance and expected_instance != actual_instance:
+            raise ApiError(409, 'stale_card', 'meeting occurrence changed; refresh the list')
         description = binding.get('description') or ''
         documents = self._fetch_documents(owner, description)
         try:
@@ -279,7 +287,8 @@ class AdvisorApi:
                     meeting_no, binding['event_calendar_id'], binding['event_id'],
                     binding.get('start') or 0),
                 organizer_open_id=binding.get('organizer') or owner,
-                vc_meeting_id=binding.get('vc_meeting_id'))
+                vc_meeting_id=binding.get('vc_meeting_id'),
+                operation_id=body.get('_bot_operation_id'))
         except StateError as exc:
             failure = _state_error(exc)
             if failure.code == 'claim_conflict':
@@ -680,10 +689,13 @@ class AdvisorApi:
             raise ApiError(409, 'meeting_ambiguous',
                            'multiple active sessions share this meeting number')
         target = targets[0]
+        if body.get('session_id') and target['session_id'] != body['session_id']:
+            raise ApiError(409, 'stale_card', 'served session changed')
         try:
             result = self.store.create_subscription_request(
                 target['session_id'], subscriber, now=self.clock(),
-                approval_ttl_s=self.approval_ttl_s)
+                approval_ttl_s=self.approval_ttl_s,
+                operation_id=body.get('_bot_operation_id'))
             if not result['existing']:
                 profile = self._identity_directory({subscriber}).get(subscriber) or {}
                 result['subscriber_display'] = (profile.get('user_id') or profile.get('name')
@@ -943,6 +955,11 @@ def build_api_server(api: AdvisorApi, host='127.0.0.1', port=8380):
                 self._run(lambda: (api.gui_login_poll(device_code), False))
             elif parsed.path == '/gui/sessions':
                 self._run(lambda: (api.gui_sessions(self._bearer_token()), False))
+            elif parsed.path == '/bot/operations/pending':
+                self._run(lambda: ({'operations': api.bot_control.control.pending_operations()}, False))
+            elif parsed.path == '/bot/notifications/pending':
+                self._run(lambda: ({'notifications': api.bot_control.control.notifications(
+                    now=api.clock())}, False))
             elif parsed.path == '/meetings':
                 owner = query.get('owner_open_id', [None])[0]
                 self._run(lambda: (api.list_meetings(owner), False))
@@ -975,6 +992,27 @@ def build_api_server(api: AdvisorApi, host='127.0.0.1', port=8380):
         def do_POST(self):
             parsed = parse.urlsplit(self.path)
             key = self.headers.get('X-Idempotency-Key')
+
+            if parsed.path.startswith('/bot/'):
+                def bot_action():
+                    body = self._read_json()
+                    if parsed.path == '/bot/operations':
+                        return api.bot_control.enqueue(body), False
+                    if parsed.path.startswith('/bot/operations/') and parsed.path.endswith('/execute'):
+                        identifier = parsed.path[len('/bot/operations/'):-len('/execute')]
+                        return api.bot_control.execute(identifier), False
+                    if parsed.path.startswith('/bot/notifications/'):
+                        identifier = parsed.path[len('/bot/notifications/'):]
+                        try:
+                            claimed = api.bot_control.control.delivery(identifier, body.get('state'),
+                                now=api.clock(), error=body.get('error', ''),
+                                message_id=body.get('message_id', ''))
+                        except ValueError:
+                            raise ApiError(400, 'bad_message', 'invalid delivery state') from None
+                        return {'claimed': claimed}, False
+                    raise ApiError(404, 'not_found', 'unknown Bot endpoint')
+                self._run(bot_action)
+                return
 
             if parsed.path == '/gui/login/start':
                 self._run(lambda: (api.gui_login_start(), False))  # 201-ish; keep 200

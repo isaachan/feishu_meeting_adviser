@@ -29,6 +29,7 @@ from urllib import error, parse, request
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .api import CalendarError
+from .persistence import meeting_instance_key
 from .auth_client import AuthUnavailable, AuthorizationRequired, HttpAuthClient
 from .persistence import ADHOC_CALENDAR_ID
 
@@ -384,7 +385,13 @@ class FeishuCalendarValidator:
         floor = now - WINDOW_SECONDS
 
         def row(event, start, end):
+            event_id = event['event_id']
+            if event.get('recurrence'):
+                event_id = f'{_series_uid(event_id)}_{int(start)}'
+            calendar_id = event['_calendar_id']
             return {'meeting_no': _meeting_no(event),
+                    'instance_key': meeting_instance_key(
+                        _meeting_no(event) or '', calendar_id, event_id, start),
                     'title': (event.get('summary') or '(无标题)')[:120],
                     'start_ts': start, 'end_ts': end,
                     'is_organizer': _organizer_id(event) in identities,
