@@ -1,16 +1,40 @@
-# 飞书卡片按钮回调 · 长连接可行性验证（待实测）
+# 飞书卡片按钮回调 · 长连接验证（已验证）
 
-目标：确认「会议列表」里的「入会」按钮能否走**卡片回传交互回调 + 长连接**。需要同时验证三件事：
+状态：已验证（2026-11-30）。结论：当前 `lark-oapi 1.5.5` 的 `lark.ws.Client` 可以正常
+接收并派发卡片按钮回调，可以按回调按钮实现「入会」。
+
+## 结论（2026-11-30）
+
+实测链路（独立测试应用 `cli_a814...`）：
+
+1. `--wait-message` 收到私聊消息 → 回复 interactive 卡片；
+2. 点击按钮后，飞书以 **EVENT 帧**投递回调，`header.event_type = card.action.trigger`，
+   `event.action.value` 原样带回 `{"probe":"card-callback","nonce":"ee6e75df"}`；
+3. `register_p2_card_action_trigger` 的 handler 被调用，`nonce_match=true`，返回 toast 正常；
+4. 全程没有出现 `ws_frame type=card`。
+
+因此此前担心的 SDK `CARD` 帧丢弃缺陷（issue #126 / PR #177）在“回调配置 → 卡片回传交互
+→ 长连接”这条路径上**不触发**：回调走的是 EVENT 帧，和普通事件同一派发路径。
+
+对实现的含义：
+
+- 可以放心用回调按钮，不需要公网 webhook、不需要给 SDK 打补丁；
+- handler 必须在 3 秒内返回，慢操作（入会）仍沿用现有 `_spawn_slow` 后台执行；
+- `operator.open_id` 是**按应用隔离**的，按钮身份只信这个字段，不要信按钮 `value`。
+
+## 目标
+
+确认「会议列表」里的「入会」按钮能否走**卡片回传交互回调 + 长连接**。需要同时验证三件事：
 
 1. 点击回调是否投递到当前这条 `lark.ws.Client` 长连接；
 2. `lark-oapi` 的 ws 客户端是否把回调交给 `register_p2_card_action_trigger` 注册的函数；
 3. 返回的 toast 能否在飞书 3 秒超时内被接受（终端没有 `200340`）。
 
-第 2 点是主要未知项：当前依赖的 `lark-oapi` 在 ws 客户端里对 `card` 帧直接 `return`
+背景：当前依赖的 `lark-oapi` 在 ws 客户端里对 `card` 帧直接 `return`
 （`.venv-local/.../lark_oapi/ws/client.py`，1.5.5 / 1.8.0 均存在）。上游
 [issue #126](https://github.com/larksuite/oapi-sdk-python/issues/126) 报告了该问题，
-修复 [PR #177](https://github.com/larksuite/oapi-sdk-python/pull/177) 仍未合并；
-但 issue 最后有人表示重新发布应用配置后恢复正常，所以必须实际点一次按钮判定。
+修复 [PR #177](https://github.com/larksuite/oapi-sdk-python/pull/177) 仍未合并。
+实测确认回调走 EVENT 帧，不经过上面的 `CARD` 分支（见上节）。
 
 ## 方案 A：用独立测试 bot（推荐，不影响 prod）
 
@@ -101,4 +125,8 @@ python3 -m unittest discover -s studies/feishu-card-callback -p 'test_*.py'
 
 ## 实测记录
 
-（待补：日期、`lark-oapi` 版本、现象、结论）
+- 2026-11-30，Python 3.14.7，`lark-oapi 1.5.5`，独立测试应用，`--wait-message` 模式。
+- `preflight`：`sdk_card_branch=drop`（SDK 源码仍含丢弃 CARD 帧的分支）。
+- 收到 `ws_frame type=event`，payload 为 `event_type=card.action.trigger`；随后
+  `card_action nonce_match=true`，`phase=verdict ok=true`。
+- 结论：卡片回调经 EVENT 帧派发，**不触发** CARD 帧丢弃缺陷；长连接回调方案可用。
