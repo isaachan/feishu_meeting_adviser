@@ -94,8 +94,8 @@ def verdict(*, card_frame: bool, callback: bool, nonce_match: bool) -> str:
                 '丢弃 CARD 帧的已知缺陷（issue #126 / PR #177）。'
                 '需升级/打补丁，或改用 webhook 回调地址。')
     return ('未收到任何卡片回调帧：确认「回调配置 → 卡片回传交互」的订阅方式为'
-            '长连接、应用已发布、bot 已停止（避免回调被另一条长连接收走），'
-            '且点击的是本探针发送的卡片。')
+            '长连接、应用已发布、点击的是本探针发送的卡片；若与 prod bot 共用'
+            '同一个应用，还需先停 prod bot，避免回调被另一条长连接收走。')
 
 
 def sdk_card_branch() -> str:
