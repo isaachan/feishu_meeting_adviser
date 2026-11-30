@@ -63,6 +63,15 @@ server {
         proxy_buffering off;
         proxy_read_timeout 1h;
     }
+    location = /prompt-studio { return 301 /prompt-studio/; }
+    location ^~ /prompt-studio/ {
+        proxy_pass http://10.114.64.190:8765/;
+        client_max_body_size 3m;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
     location / { return 404; }
 }
 EOF

@@ -236,7 +236,7 @@ prompt-studio replay ... --mode paced --paced-seconds 5
   --jira-url https://jira.nioint.com/
 ```
 
-本机打开 `http://127.0.0.1:8765`。默认读取 `~/.local/share/opencode/auth.json`；auth 在别处时补 `--opencode-auth <path>`。远端通过 SSH 隧道：
+本机打开 `http://127.0.0.1:8765`。默认读取 `~/.local/share/opencode/auth.json`；auth 在别处时补 `--opencode-auth <path>`。如果 nginx 已接入子路径，也可访问 `http://meeting-advisor.nioint.com/prompt-studio/`；直连 `:8765` 仍然可用。远端也可通过 SSH 隧道：
 
 ```bash
 ssh -N -L 8765:127.0.0.1:8765 user@server
