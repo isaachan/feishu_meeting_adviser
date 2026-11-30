@@ -22,6 +22,8 @@ AUTH="${PROMPT_STUDIO_AUTH:-$HOME/.local/share/opencode/auth.json}"
 PROVIDER="${PROMPT_STUDIO_PROVIDER_CONFIG:-$DATA_DIR/provider.json}"
 HOST="${PROMPT_STUDIO_HOST:-0.0.0.0}"
 PORT="${PROMPT_STUDIO_PORT:-8765}"
+PYTHON_BIN="${PYTHON_BIN:-python3.15}"
+VENV="$ROOT/.venv-prompt-studio"
 
 case "$HOST" in
   127.0.0.1|0.0.0.0) ;;
@@ -31,6 +33,10 @@ esac
   || { echo 'PROMPT_STUDIO_PORT must be 1-65535' >&2; exit 1; }
 command -v curl >/dev/null || { echo 'Install curl first' >&2; exit 1; }
 command -v systemctl >/dev/null || { echo 'systemd is required' >&2; exit 1; }
+command -v "$PYTHON_BIN" >/dev/null \
+  || { echo "Missing $PYTHON_BIN; install Python 3.15 and python3.15-venv" >&2; exit 1; }
+"$PYTHON_BIN" -m ensurepip --version >/dev/null 2>&1 \
+  || { echo "$PYTHON_BIN lacks ensurepip; install python3.15-venv" >&2; exit 1; }
 
 git -C "$ROOT" diff --quiet && git -C "$ROOT" diff --cached --quiet \
   || { echo 'Commit source changes before deploying' >&2; exit 1; }
@@ -41,7 +47,7 @@ fi
 
 chmod 600 "$ENV_FILE"
 umask 077
-mkdir -p "$DATA_DIR/logs" "$ROOT/.venv-prompt-studio"
+mkdir -p "$DATA_DIR/logs"
 [[ -f "$PROVIDER" && ! -L "$PROVIDER" ]] \
   || { echo "Missing provider config: $PROVIDER (see docs/PROMPT_STUDIO_MANUAL.md 3.3)" >&2; exit 1; }
 [[ -f "$AUTH" && -r "$AUTH" ]] \
@@ -50,12 +56,24 @@ for file in "${PROMPT_STUDIO_NSDP_TOKEN_FILE:-}" "${PROMPT_STUDIO_JIRA_TOKEN_FIL
   [[ -z "$file" || -f "$file" ]] \
     || { echo "Token file not found: $file" >&2; exit 1; }
 done
-if [[ ! -x "$ROOT/.venv-prompt-studio/bin/python" ]]; then
-  python3 -m venv "$ROOT/.venv-prompt-studio"
+if [[ -d "$VENV" && ! -x "$VENV/bin/python" ]]; then
+  echo "Removing incomplete venv: $VENV"
+  rm -rf "$VENV"
 fi
-"$ROOT/.venv-prompt-studio/bin/pip" install --upgrade --force-reinstall \
+if [[ -x "$VENV/bin/python" ]]; then
+  actual="$("$VENV/bin/python" -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')"
+  expected="$("$PYTHON_BIN" -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')"
+  if [[ "$actual" != "$expected" ]]; then
+    echo "Recreating venv with Python $expected (was $actual): $VENV"
+    rm -rf "$VENV"
+  fi
+fi
+if [[ ! -x "$VENV/bin/python" ]]; then
+  "$PYTHON_BIN" -m venv "$VENV"
+fi
+"$VENV/bin/pip" install --upgrade --force-reinstall \
   "$ROOT/auth" "$ROOT/advisor" "$ROOT/llm-gateway" "$ROOT/prompt-studio"
-"$ROOT/.venv-prompt-studio/bin/prompt-studio" init --data-dir "$DATA_DIR" >/dev/null
+"$VENV/bin/prompt-studio" init --data-dir "$DATA_DIR" >/dev/null
 
 user="$(id -un)"
 home="$HOME"
@@ -106,7 +124,7 @@ if [[ "$ready" != 1 ]]; then
 fi
 
 git -C "$ROOT" rev-parse HEAD >"$DATA_DIR/deployed-commit"
-version="$("$ROOT/.venv-prompt-studio/bin/prompt-studio" --version)"
+version="$("$VENV/bin/prompt-studio" --version)"
 printf 'prompt-studio: http://127.0.0.1:%s/ (version %s, commit %s)\n' \
   "$PORT" "$version" "$(<"$DATA_DIR/deployed-commit")"
 if [[ "$HOST" == 0.0.0.0 ]]; then

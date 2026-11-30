@@ -104,7 +104,7 @@ $EDITOR scripts/prompt-studio.env
 ./scripts/prompt-studio-down.sh
 ```
 
-`prompt-studio-up.sh` 会创建 `.venv-prompt-studio`、安装依赖、生成 `prompt-studio.service`、启动并做 `/api/health` 检查。环境变量至少需要 `OPENCODE_BIN`、`NOAM_BIN`、`JIRA_URL`，以及默认模型所需的 provider.json/auth.json。完整说明见 [使用手册 §11](../docs/PROMPT_STUDIO_MANUAL.md#11-ubuntu-systemd-服务)。
+`prompt-studio-up.sh` 会用 `PYTHON_BIN`（默认 `python3.15`）创建 `.venv-prompt-studio`、安装依赖、生成 `prompt-studio.service`、启动并做 `/api/health` 检查。环境变量至少需要 `OPENCODE_BIN`、`NOAM_BIN`、`JIRA_URL`，以及默认模型所需的 provider.json/auth.json。完整说明见 [使用手册 §11](../docs/PROMPT_STUDIO_MANUAL.md#11-ubuntu-systemd-服务)。
 
 token 只从环境变量或 `--nsdp-token-file`/`--jira-token-file` 读取，不会写入日志或结果。advisor 的 ingest 端口当前绑 `0.0.0.0`，隔离 server 需配合防火墙/安全组限制来源。
 

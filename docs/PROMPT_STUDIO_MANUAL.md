@@ -407,6 +407,7 @@ $EDITOR scripts/prompt-studio.env
 
 `prompt-studio.env` 至少配置：
 
+- `PYTHON_BIN`：创建 `.venv-prompt-studio` 的 Python，默认 `python3.15`；需已安装对应 venv/ensurepip。
 - `OPENCODE_BIN` / `NOAM_BIN`：绝对路径且可执行。
 - `PROMPT_STUDIO_HOST` / `PROMPT_STUDIO_PORT`：默认 `0.0.0.0:8765`。
 - `JIRA_URL`：必须是 HTTPS，例如 `https://jira.nioint.com/`。
@@ -416,7 +417,7 @@ $EDITOR scripts/prompt-studio.env
 `prompt-studio-up.sh` 会：
 
 1. 检查 Linux/systemd、Git 工作区、provider.json、auth.json。
-2. 创建 `.venv-prompt-studio`，安装 `auth`、`advisor`、`llm-gateway`、`prompt-studio`。
+2. 用 `PYTHON_BIN`（默认 `python3.15`）创建 `.venv-prompt-studio`，安装 `auth`、`advisor`、`llm-gateway`、`prompt-studio`。
 3. 运行 `prompt-studio init` 补齐 prompts。
 4. 写入并启用 `/etc/systemd/system/prompt-studio.service`。
 5. 等待 `http://127.0.0.1:<port>/api/health` 通过，记录 `data/prompt-studio/deployed-commit`。
