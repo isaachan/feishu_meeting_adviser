@@ -1,7 +1,7 @@
 import json
 import unittest
 
-from probe import build_card, masked_payload, sanitize, verdict
+from probe import build_card, masked_payload, resolve_mode, sanitize, verdict
 
 
 class CardTests(unittest.TestCase):
@@ -42,6 +42,24 @@ class SanitizeTests(unittest.TestCase):
 
     def test_binary_payload_does_not_raise(self):
         self.assertEqual(masked_payload(b'\xff\xfe'), {'raw_bytes': 2})
+
+
+class ModeTests(unittest.TestCase):
+    def test_explicit_targets(self):
+        self.assertEqual(resolve_mode(open_id='ou_A', chat_id='',
+                                      wait_message=False), 'open_id')
+        self.assertEqual(resolve_mode(open_id='', chat_id='oc_A',
+                                      wait_message=False), 'chat_id')
+
+    def test_defaults_to_wait_message(self):
+        self.assertEqual(resolve_mode(open_id='', chat_id='',
+                                      wait_message=False), 'wait-message')
+        self.assertEqual(resolve_mode(open_id='', chat_id='',
+                                      wait_message=True), 'wait-message')
+
+    def test_wait_message_rejects_target(self):
+        with self.assertRaises(ValueError):
+            resolve_mode(open_id='ou_A', chat_id='', wait_message=True)
 
 
 class VerdictTests(unittest.TestCase):

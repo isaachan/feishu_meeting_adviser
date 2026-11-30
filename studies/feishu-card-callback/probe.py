@@ -112,12 +112,25 @@ def sdk_card_branch() -> str:
     return 'unknown'
 
 
+def resolve_mode(*, open_id: str, chat_id: str, wait_message: bool) -> str:
+    """Pick where the test card goes; error on contradictory inputs."""
+    if wait_message and (open_id or chat_id):
+        raise ValueError('--wait-message 不能与 --open-id/--chat-id 同时使用')
+    if open_id:
+        return 'open_id'
+    if chat_id:
+        return 'chat_id'
+    return 'wait-message'
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
         description='验证飞书卡片按钮回调能否经 lark-oapi 长连接送达')
-    target = parser.add_mutually_exclusive_group(required=True)
+    target = parser.add_mutually_exclusive_group(required=False)
     target.add_argument('--open-id', help='接收测试卡片的用户 open_id（单聊）')
     target.add_argument('--chat-id', help='接收测试卡片的群 chat_id')
+    parser.add_argument('--wait-message', action='store_true',
+                        help='不指定 open_id；给 bot 发一条私聊后自动回卡片')
     parser.add_argument('--nonce', default=uuid.uuid4().hex[:8],
                         help='本次验证的随机标记，用于识别回调来源')
     parser.add_argument('--timeout', type=float, default=300,
@@ -125,6 +138,11 @@ def main(argv=None) -> int:
     parser.add_argument('--dry-run', action='store_true',
                         help='只打印卡片 JSON，不发送、不连接')
     args = parser.parse_args(argv)
+    try:
+        mode = resolve_mode(open_id=args.open_id, chat_id=args.chat_id,
+                            wait_message=args.wait_message)
+    except ValueError as exc:
+        parser.error(str(exc))
 
     card = build_card(args.nonce)
     if args.dry_run:
@@ -161,15 +179,17 @@ def main(argv=None) -> int:
         'lark_oapi': version,
         'sdk_card_branch': sdk_card_branch(),
         'nonce': args.nonce,
-        'target': 'open_id' if args.open_id else 'chat_id',
+        'mode': mode,
     })
 
     state = {
         'card_frame': False,
         'callback': False,
         'nonce_match': False,
+        'card_sent': False,
         'done': threading.Event(),
     }
+    send_lock = threading.Lock()
 
     def instrument() -> None:
         from lark_oapi.ws import client as ws_client
@@ -217,10 +237,70 @@ def main(argv=None) -> int:
             'toast': {'type': 'success', 'content': '回调已收到'},
         })
 
+    client = (lark.Client.builder().app_id(app_id)
+              .app_secret(app_secret).build())
+
+    def card_content() -> str:
+        return json.dumps(card, ensure_ascii=False)
+
+    def send_card(*, open_id=None, chat_id=None) -> str:
+        body = (lark.im.v1.CreateMessageRequestBody.builder()
+                .receive_id(open_id or chat_id).msg_type('interactive')
+                .content(card_content()).build())
+        request = (lark.im.v1.CreateMessageRequest.builder()
+                   .receive_id_type('open_id' if open_id else 'chat_id')
+                   .request_body(body).build())
+        response = client.im.v1.message.create(request)
+        if not response.success():
+            raise RuntimeError(f'code={response.code} msg={response.msg}')
+        return response.data.message_id
+
+    def reply_card(message_id: str) -> str:
+        body = (lark.im.v1.ReplyMessageRequestBody.builder()
+                .msg_type('interactive').content(card_content()).build())
+        request = (lark.im.v1.ReplyMessageRequest.builder()
+                   .message_id(message_id).request_body(body).build())
+        response = client.im.v1.message.reply(request)
+        if not response.success():
+            raise RuntimeError(f'code={response.code} msg={response.msg}')
+        return response.data.message_id
+
+    def on_message(data):
+        raw = json.loads(lark.JSON.marshal(data))
+        event = raw.get('event') or {}
+        message = event.get('message') or {}
+        sender = event.get('sender') or {}
+        if sender.get('sender_type') == 'app':
+            return
+        if message.get('chat_type') != 'p2p':
+            return
+        open_id = (sender.get('sender_id') or {}).get('open_id')
+        message_id = message.get('message_id')
+        if not open_id or not message_id:
+            return
+        with send_lock:
+            if state['card_sent']:
+                return
+            state['card_sent'] = True
+        emit({'phase': 'message_received', 'operator_open_id': open_id,
+              'chat_id': message.get('chat_id')})
+        try:
+            card_message_id = reply_card(message_id)
+        except RuntimeError as exc:
+            with send_lock:
+                state['card_sent'] = False
+            emit({'phase': 'send_error', 'error': str(exc)})
+            return
+        emit({'phase': 'card_sent', 'message_id': card_message_id,
+              'mode': 'reply'})
+        note('卡片已回复。请在飞书里点击「点我验证」按钮…')
+
     instrument()
-    handler = (lark.EventDispatcherHandler.builder('', '')
-               .register_p2_card_action_trigger(on_card)
-               .build())
+    builder = (lark.EventDispatcherHandler.builder('', '')
+               .register_p2_card_action_trigger(on_card))
+    if mode == 'wait-message':
+        builder = builder.register_p2_im_message_receive_v1(on_message)
+    handler = builder.build()
     ws = lark.ws.Client(app_id, app_secret, event_handler=handler,
                         log_level=lark.LogLevel.INFO)
     ws_error = {}
@@ -247,21 +327,17 @@ def main(argv=None) -> int:
     emit({'phase': 'ws_connected'})
     time.sleep(1)
 
-    client = (lark.Client.builder().app_id(app_id)
-              .app_secret(app_secret).build())
-    body = (lark.im.v1.CreateMessageRequestBody.builder()
-            .receive_id(args.open_id or args.chat_id).msg_type('interactive')
-            .content(json.dumps(card, ensure_ascii=False)).build())
-    request = (lark.im.v1.CreateMessageRequest.builder()
-               .receive_id_type('open_id' if args.open_id else 'chat_id')
-               .request_body(body).build())
-    response = client.im.v1.message.create(request)
-    if not response.success():
-        emit({'phase': 'send_error', 'code': response.code,
-              'msg': response.msg})
-        return 1
-    emit({'phase': 'card_sent', 'message_id': response.data.message_id})
-    note('卡片已发送。请在飞书里点击「点我验证」按钮…')
+    if mode == 'wait-message':
+        emit({'phase': 'waiting_message'})
+        note('请给这个测试 bot 发一条私聊消息，探针会用卡片回复你…')
+    else:
+        try:
+            message_id = send_card(open_id=args.open_id, chat_id=args.chat_id)
+        except RuntimeError as exc:
+            emit({'phase': 'send_error', 'error': str(exc)})
+            return 1
+        emit({'phase': 'card_sent', 'message_id': message_id})
+        note('卡片已发送。请在飞书里点击「点我验证」按钮…')
 
     if not state['done'].wait(args.timeout):
         emit({'phase': 'timeout'})
