@@ -1,10 +1,13 @@
 import json
+import os
 import unittest
+from unittest.mock import patch
 
 from probe import (
     DEMO_MEETINGS,
     build_card,
     build_meetings_card,
+    ensure_no_proxy,
     masked_payload,
     resolve_mode,
     sanitize,
@@ -51,6 +54,17 @@ class MeetingsCardTests(unittest.TestCase):
         tags = [element['tag'] for element in card['elements']]
         self.assertEqual(tags.count('column_set'), len(DEMO_MEETINGS))
         self.assertEqual(tags.count('hr'), len(DEMO_MEETINGS) - 1)
+
+
+class NoProxyTests(unittest.TestCase):
+    def test_appends_feishu_and_keeps_existing_entries(self):
+        with patch.dict(os.environ, {'no_proxy': 'localhost',
+                                     'NO_PROXY': ''}, clear=False):
+            ensure_no_proxy()
+            self.assertIn('localhost', os.environ['no_proxy'])
+            self.assertIn('feishu.cn', os.environ['no_proxy'])
+            self.assertIn('.feishu.cn', os.environ['no_proxy'])
+            self.assertEqual(os.environ['NO_PROXY'], os.environ['no_proxy'])
 
 
 class SanitizeTests(unittest.TestCase):

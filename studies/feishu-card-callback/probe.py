@@ -201,6 +201,15 @@ def resolve_mode(*, open_id: str, chat_id: str, wait_message: bool) -> str:
     return 'wait-message'
 
 
+def ensure_no_proxy(host: str = 'feishu.cn') -> None:
+    """Bypass macOS system proxies for Feishu, matching scripts/local-up.sh."""
+    value = os.environ.get('no_proxy') or os.environ.get('NO_PROXY') or ''
+    if host not in value:
+        value = ','.join(filter(None, [value, host, f'.{host}']))
+    os.environ['no_proxy'] = value
+    os.environ['NO_PROXY'] = value
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
         description='验证飞书卡片按钮回调能否经 lark-oapi 长连接送达')
@@ -244,6 +253,8 @@ def main(argv=None) -> int:
     if not app_id or not app_secret:
         parser.error('请设置 BOT_APP_ID 和 BOT_APP_SECRET（或 source scripts/local.env）')
 
+    ensure_no_proxy()
+    print('正在加载 lark-oapi（首次约 15 秒）…', file=sys.stderr, flush=True)
     try:
         import lark_oapi as lark
         from lark_oapi.event.callback.model.p2_card_action_trigger import (

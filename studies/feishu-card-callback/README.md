@@ -65,7 +65,8 @@ export BOT_APP_SECRET='测试应用 secret'
 
 看到 `phase=waiting_message` 后，在飞书里给这个测试 bot 发一条私聊消息；探针会把
 验证卡片回复给你，然后点击卡片上的「点我验证」。默认等待 300 秒，可用
-`--timeout` 调整。
+`--timeout` 调整。首次启动加载 `lark-oapi` 约 15 秒；探针会自动把 `feishu.cn`
+加入 `no_proxy`，避免 macOS 系统代理导致长连接握手超时。
 
 也可以显式指定目标（该目标必须属于**这个测试应用**）：
 
