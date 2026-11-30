@@ -450,7 +450,7 @@ class CreateSessionTests(ApiBase):
         self.assertEqual(status, 200)
         self.assertEqual(self.store.materials(body['session_id'])['state'], 'partial')
         rows = self.store.db.execute(
-            'SELECT content,recipient_id,channel FROM outbox WHERE session_id=?',
+            "SELECT payload AS content,recipient AS recipient_id,'im' AS channel FROM bot_notifications WHERE session_id=?",
             (body['session_id'],)).fetchall()
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]['recipient_id'], 'ou_A')
@@ -724,20 +724,22 @@ class SubscriptionApiTests(ApiBase):
             f"/subscription-requests/{request_row['request_no']}/decide",
             {'owner_open_id': 'ou_A', 'decision': 'approve'}, key='decide-1')
         self.assertEqual(decided['state'], 'approved')
-        _, pending_notices = self.get('/outbox/pending')
-        self.assertEqual(len(pending_notices['rows']), 1)
-        self.assertEqual(pending_notices['rows'][0]['recipient_open_id'], 'ou_B')
-        self.assertEqual(pending_notices['rows'][0]['title'], '会议 123456789')
-        self.assertEqual(pending_notices['rows'][0]['meeting_no'], '123456789')
-        self.assertEqual(pending_notices['rows'][0]['payload']['format'], 'text')
-        self.assertIn('已获同意', pending_notices['rows'][0]['payload']['text'])
+        _, pending_notices = self.get('/bot/notifications/pending')
+        notices = [r for r in pending_notices['notifications'] if r['kind']=='subscription.approved']
+        self.assertEqual(len(notices),1)
+        self.assertEqual(notices[0]['recipient'],'ou_B')
+        payload=json.loads(notices[0]['payload'])
+        self.assertEqual(payload['title'],'会议 123456789')
+        self.assertEqual(payload['meeting_no'],'123456789')
+        self.assertIn('已获同意',payload['text'])
         status, revoked = self.post(
             f"/subscriptions/{request_row['request_no']}/revoke",
-            {'owner_open_id': 'ou_A'}, key='revoke-1')
-        self.assertEqual(revoked['state'], 'owner_revoked')
-        _, pending_notices = self.get('/outbox/pending')
-        self.assertEqual(len(pending_notices['rows']), 1)
-        self.assertIn('已被会议负责人取消', pending_notices['rows'][0]['payload']['text'])
+            {'owner_open_id':'ou_A'},key='revoke-1')
+        self.assertEqual(revoked['state'],'owner_revoked')
+        _, pending_notices = self.get('/bot/notifications/pending')
+        notices=[r for r in pending_notices['notifications'] if r['kind']=='subscription.owner_revoked']
+        self.assertEqual(len(notices),1)
+        self.assertIn('已被会议负责人取消',json.loads(notices[0]['payload'])['text'])
         status, again = self.subscribe(session, key='sub-2')
         self.assertEqual((status, again['state']), (200, 'requested'))
         self.assertGreater(again['request_no'], request_row['request_no'])

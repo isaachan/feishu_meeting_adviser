@@ -6,6 +6,8 @@ including global #rN monotonicity and the organizer-row equivalent.
 import time
 import threading
 import unittest
+import json
+from advisor.control import ControlPlane
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -33,6 +35,12 @@ class StateMachineSpecTests(unittest.TestCase):
         return self.store.create_subscription_request(self.sid, subscriber, now=self.now)
 
     # T1
+    def notices(self):
+        rows = ControlPlane(self.store).notifications(now=self.now + 5)
+        return [dict(kind='subscription_notice',recipient_id=r['recipient'],
+                     content=json.loads(r['payload']).get('text','')) for r in rows
+                if r['kind'].startswith('subscription.') and r['kind']!='subscription.requested']
+
     def test_T1_request_created_in_running_session(self):
         row = self.subscribe()
         self.assertEqual((row['state'], row['existing']), ('requested', False))
@@ -69,12 +77,12 @@ class StateMachineSpecTests(unittest.TestCase):
             'SELECT state,closed_by FROM subscriptions WHERE request_no=?',
             (first['request_no'],)).fetchone()
         self.assertEqual(tuple(state), ('expired', 'system'))
-        notices = self.store.pending_im_rows()
+        notices = self.notices()
         self.assertEqual(len(notices), 1)
         self.assertEqual(notices[0]['recipient_id'], 'ou_B')
         self.assertIn('「周会」（会议号 123456789）的申请已过期', notices[0]['content'])
         self.assertEqual(self.store.expire_subscription_requests(now=self.now + 3), 0)
-        self.assertEqual(len(self.store.pending_im_rows()), 1)
+        self.assertEqual(len(self.notices()), 1)
         with self.assertRaises(StateError):
             self.store.decide_subscription(first['request_no'], 'ou_A', 'approve',
                                            now=self.now + 3)
@@ -86,17 +94,17 @@ class StateMachineSpecTests(unittest.TestCase):
         result = self.store.decide_subscription(first['request_no'], 'ou_A', 'approve',
                                                 now=self.now + 1)
         self.assertEqual(result['state'], 'approved')
-        notices = self.store.pending_im_rows()
+        notices = self.notices()
         self.assertEqual(len(notices), 1)
         self.assertEqual(notices[0]['kind'], 'subscription_notice')
         self.assertEqual(notices[0]['recipient_id'], 'ou_B')
         self.assertIn('「周会」（会议号 123456789）已获同意', notices[0]['content'])
         self.store.decide_subscription(first['request_no'], 'ou_A', 'approve', now=self.now + 2)
-        self.assertEqual(len(self.store.pending_im_rows()), 1)
+        self.assertEqual(len(self.notices()), 1)
 
         second = self.subscribe('ou_C')
         self.store.decide_subscription(second['request_no'], 'ou_A', 'deny', now=self.now + 3)
-        notices = self.store.pending_im_rows()
+        notices = self.notices()
         self.assertEqual(len(notices), 2)
         self.assertEqual(notices[-1]['recipient_id'], 'ou_C')
         self.assertIn('（会议号 123456789）的申请未获同意', notices[-1]['content'])
@@ -109,7 +117,7 @@ class StateMachineSpecTests(unittest.TestCase):
             session['session_id'], 'ou_E', now=self.now)
         self.store.decide_subscription(request['request_no'], 'ou_D', 'approve',
                                        now=self.now + 1)
-        notices = [r for r in self.store.pending_im_rows()
+        notices = [r for r in self.notices()
                    if r['kind'] == 'subscription_notice']
         self.assertEqual(len(notices), 1)
         self.assertIn('「会议 987654321」已获同意', notices[0]['content'])
@@ -120,7 +128,7 @@ class StateMachineSpecTests(unittest.TestCase):
         self.store.decide_subscription(request['request_no'], 'ou_A', 'approve',
                                        now=self.now + 1)
         self.store.revoke_subscription(request['request_no'], 'ou_A', now=self.now + 2)
-        notices = [r for r in self.store.pending_im_rows()
+        notices = [r for r in self.notices()
                    if r['kind'] == 'subscription_notice']
         self.assertEqual(len(notices), 1)
         self.assertIn('（会议号 123456789）的订阅已被会议负责人取消', notices[0]['content'])

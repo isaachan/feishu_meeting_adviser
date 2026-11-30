@@ -1,421 +1,736 @@
-"""Bot service: inbound command handling + outbox notification polling.
+"""Private Bot dialogue, card controls and durable advisor event delivery."""
 
-IM transport and advisor client are injected (stub-first); lark wiring lives
-in lark_bot.py. Message handling is idempotent per message_id; the outbox
-poller is a single sequential worker (ported chatbot worker semantics).
-"""
+import datetime
+import json
 import logging
 import threading
 import time
-from typing import Protocol
+from uuid import NAMESPACE_URL, uuid5
+from zoneinfo import ZoneInfo
 
-from .advisor_client import AdvisorApiError, AdvisorClient
-from .commands import Command, CommandError, parse_command
-from .render import OutboundMessage, meeting_header
+from .advisor_client import AdvisorApiError
+from .cards import action, navigation, view
+from .commands import CommandError, parse_meeting_reference
+from .model import ModelUnavailable
+from .render import DeliveryRejected, OutboundMessage, escape_md, meeting_header
+from .runtime import DialogueStore, ExpiredAction
 
 LOG = logging.getLogger(__name__)
-
-
-def _message(text, format='text') -> OutboundMessage:
-    return text if isinstance(text, OutboundMessage) else OutboundMessage(text, format)
-
-
-HELP = ('你可以这样发消息：\n'
-        '会议列表\n'
-        '入会 123456789\n'
-        '即时会议：请先进入会议，再发送「入会 会议号」\n'
-        '结束会议（也可加会议号）\n'
-        '状态\n'
-        '同意 #7\n'
-        '拒绝 #7\n'
-        '撤销 #7（取消已批准的订阅）\n'
-        '我想收到会议 123456789 的信息\n'
-        '取消订阅（也可加会议号）\n'
-        '同意、拒绝不带编号时，处理最新申请。\n\n'
-        '【使用前须知】请主持人用电脑（飞书桌面端）开始会议，会参谋暂不支持手机端。')
-
-
-class ImTransport(Protocol):
-    def send_dm(self, open_id: str, message: OutboundMessage) -> str: ...
-    def send_reply(self, message_id: str, message: OutboundMessage) -> str: ...
+PHASES = {
+    "running": "进行中",
+    "paused": "已暂停",
+    "draining": "正在停止",
+    "ended": "已停止",
+}
+STATES = {
+    "requested": "待审批",
+    "approved": "已订阅",
+    "denied": "未获批准",
+    "expired": "已过期",
+    "owner_revoked": "已撤销",
+    "subscriber_cancelled": "已取消",
+    "revoked": "已撤销",
+}
+WRITES = {"join", "end", "subscribe", "approve", "deny", "revoke", "unsubscribe"}
+ERRORS = {
+    "not_found": "未找到该会议或申请，可能已经结束。",
+    "meeting_not_found": "未在日历中找到这场会议。如果是即时会议，请先进入飞书会议。",
+    "meeting_ambiguous": "该会议号对应多个场次，请刷新列表并选择目标场次。",
+    "stale_card": "会议场次或服务状态已经变化，请刷新后重新选择。",
+    "outside_window": "请在会议开始前后开启会参谋；即时会议请先进入飞书会议。",
+    "not_organizer": "你不是这场会议的组织者或主持人。",
+    "not_supervisor": "只有组织者、主持人或获授权的参会者可以开启会参谋。",
+    "not_owner": "只有这场会参谋会议的负责人可以操作。",
+    "not_invited": "你不在这场会议的邀请名单中。",
+    "not_in_meeting": "请先进入飞书会议，再开启会参谋。",
+    "claim_conflict": "你已有一场会参谋会议或订阅，请先查看当前状态。",
+    "session_claimed": "这场会议的会参谋已由其他人开启。",
+    "instance_draining": "这场会议的会参谋正在结束中，请稍后再试。",
+    "instance_ended": "这场会参谋会话已停止，请刷新列表。",
+    "invalid_state": "这项操作已失效，请刷新状态或订阅列表。",
+    "auth_unavailable": "授权服务暂时不可用，请稍后重试。",
+    "nsdp_unavailable": "版本计划暂时无法查询，请稍后重试。",
+    "advisor_unreachable": "暂时没有收到结果，请查看当前状态确认，先不要重复操作。",
+}
 
 
 class BotService:
-    def __init__(self, advisor: AdvisorClient, transport: 'ImTransport | None' = None, *,
-                 poll_interval=1.0, outbox_limit=10, clock=time.time):
-        self.advisor = advisor
-        self.transport = transport
-        self.poll_interval = poll_interval
-        self.outbox_limit = outbox_limit
-        self.clock = clock
-        self.seen: dict[str, None] = {}
-        self._seen_guard = threading.Lock()
-        self._user_locks: dict[str, threading.Lock] = {}
-        self._user_locks_guard = threading.Lock()
+    def __init__(
+        self,
+        advisor,
+        transport=None,
+        *,
+        model=None,
+        store=None,
+        namespace="meeting-adviser",
+        poll_interval=1,
+        outbox_limit=10,
+        clock=time.time,
+    ):
+        self.advisor, self.transport, self.model = advisor, transport, model
+        self.store = store or DialogueStore(clock=clock)
+        self.namespace, self.clock = namespace, clock
+        self.poll_interval, self.outbox_limit = poll_interval, outbox_limit
         self._stop = threading.Event()
-        self._poller = None
+        self._threads = []
+        self._operations = set()
+        self._operations_lock = threading.Lock()
 
-    # -- slow-command background execution (T6) ---------------------------------
-    # 入会等慢指令：立即回执，advisor 调用放后台线程，完成后主动 DM 结果。
-    # 每用户一把锁串行其慢指令（重发入会在 advisor 侧本就幂等）；顺序 worker
-    # 不再被单个慢指令阻塞，其他用户/指令即时处理。
+    def scope(self, actor, tenant=""):
+        return f"{self.namespace}:{tenant}:{actor}:private"
 
-    def _user_lock(self, open_id: str) -> threading.Lock:
-        with self._user_locks_guard:
-            lock = self._user_locks.get(open_id)
-            if lock is None:
-                lock = threading.Lock()
-                self._user_locks[open_id] = lock
-            return lock
+    def handle_message(
+        self,
+        sender_open_id,
+        text,
+        message_id,
+        *,
+        sender_name="",
+        tenant="",
+        chat_type="p2p",
+        chat_id="",
+    ):
+        if (
+            not sender_open_id
+            or not isinstance(text, str)
+            or len(text.encode()) > 12000
+        ):
+            return
+        if chat_type != "p2p":
+            self._send(
+                view("会参谋", "请在与机器人的私聊中管理会议和订阅。", actions=[]),
+                sender_open_id,
+                self.scope(sender_open_id, tenant),
+                reply_to=message_id,
+            )
+            return
+        self.store.enqueue(
+            message_id,
+            self.scope(sender_open_id, tenant),
+            sender_open_id,
+            message_id,
+            "text",
+            {"text": text},
+        )
 
-    def _spawn_slow(self, lock, sender, work):
-        def guarded():
-            with lock:
-                try:
-                    work()
-                except AdvisorApiError as exc:
-                    LOG.warning('slow command failed: %s %s', exc.code, exc.message)
-                    self._dm(sender, self._advisor_error_text(exc))
-                except Exception:
-                    LOG.exception('slow command crashed')
-                    self._dm(sender, '操作失败，请稍后重试')
-        threading.Thread(target=guarded, name='bot-slow', daemon=True).start()
-
-    def _dm(self, open_id, text, *, format='text'):
+    def handle_card(self, operator, value, event_id):
         try:
-            if self.transport is not None:
-                self.transport.send_dm(open_id, _message(text, format))
-        except Exception:
-            LOG.exception('dm failed')
+            if not isinstance(value, dict) or not event_id:
+                raise ExpiredAction("按钮无效，请刷新列表。")
+            inserted = self.store.accept_button(
+                operator, value.get("card_id"), value.get("token"), event_id
+            )
+            return {
+                "type": "info",
+                "content": "已收到，正在处理…"
+                if inserted
+                else "正在处理或已完成，无需重复点击。",
+            }
+        except ExpiredAction as exc:
+            # Deterministic recovery task; the callback itself performs no network I/O.
+            self.store.enqueue(
+                "expired:" + event_id,
+                self.scope(operator),
+                operator,
+                "",
+                "button",
+                {"action": "help", "arguments": {}},
+            )
+            return {"type": "warning", "content": str(exc)}
 
-    # -- inbound ---------------------------------------------------------------
+    def _send(self, card, actor, scope, *, reply_to="", delivery_id=""):
+        identifier = self.store.save_card(scope, actor, card)
+        message = OutboundMessage.from_view(card, delivery_id=delivery_id)
+        if self.transport is None:
+            raise RuntimeError("no IM transport")
+        mid = (
+            self.transport.send_reply(reply_to, message)
+            if reply_to
+            else self.transport.send_dm(actor, message)
+        )
+        self.store.bind_message(identifier, mid)
+        return mid
 
-    def handle_message(self, sender_open_id: str, text: str, message_id: str,
-                       *, sender_name: str = '') -> None:
-        with self._seen_guard:
-            if message_id in self.seen:
-                return
-            self.seen[message_id] = None
+    def process_once(self):
+        task = self.store.claim()
+        if task is None:
+            return False
+        actor, scope = task["actor"], task["scope"]
+        value = json.loads(task["input"])
+        history, snapshot, revision = self.store.context(scope)
+        text = value.get("text", "")
         try:
-            command = parse_command(text)
-        except CommandError as exc:
-            self._reply(message_id, str(exc))
-            return
-        if command is None:
-            self._reply(message_id, HELP)
-            return
-        try:
-            handler = getattr(self, f'_cmd_{command.kind}')
-            handler(sender_open_id, command, message_id)
-        except AdvisorApiError as exc:
-            LOG.warning('advisor error: %s %s (%s)', exc.code, exc.message,
-                        exc.extra if exc.code in ('authorization_required',
-                                                  'advisor_unreachable') else '')
-            self._reply(message_id, self._advisor_error_text(exc))
-
-    def _reply(self, message_id, text, *, format='text'):
-        try:
-            if self.transport is not None:
-                self.transport.send_reply(message_id, _message(text, format))
-        except Exception:
-            LOG.exception('reply failed')
-
-    def _advisor_error_text(self, exc: AdvisorApiError) -> str:
-        if exc.code == 'authorization_required':
-            missing = exc.extra.get('missing_credentials')
-            if isinstance(missing, list) and missing:
-                lines = ['入会前，请先完成以下操作：']
-                labels = {'feishu': '授权飞书', 'nsdp': '提交版本计划凭据',
-                          'jira': '提交 Jira 凭据'}
-                for item in missing:
-                    if not isinstance(item, dict) or item.get('provider') not in labels:
-                        continue
-                    url = item.get('authorize_url') or item.get('submit_url')
-                    if isinstance(url, str) and url:
-                        lines.append(f"{labels[item['provider']]}：{url}")
-                lines.append('链接 10 分钟内有效。完成后，请重新发送「入会」。')
-                return '\n'.join(lines)
-            if exc.extra.get('provider') == 'jira':
-                return ('请打开链接提交 Jira 凭据（10 分钟内有效）：\n'
-                        + exc.extra.get('submit_url', ''))
-            if exc.extra.get('provider') == 'nsdp':
-                url = exc.extra.get('submit_url', '')
-                return ('请打开链接提交版本计划凭据（10 分钟内有效）：\n' + url)
-            url = exc.extra.get('authorize_url', '')
-            return f'请先打开链接完成飞书授权：\n{url}'
-        if exc.code == 'nsdp_unavailable':
-            return '版本计划暂时无法查询，请稍后重试。'
-        if exc.code == 'meeting_not_found':
-            return ('未在日历中找到这场会议。如果是即时会议，请先用飞书进入会议，'
-                    '再发送「入会 会议号」；会参谋需要确认你当前在会中。')
-        if exc.code == 'not_organizer':
-            return '你不是这场会议的组织者或主持人。'
-        if exc.code == 'meeting_ambiguous':
-            return '该会议号当前对应多个场次，请稍后在目标场次的时间窗内重试'
-        if exc.code == 'session_claimed':
-            return '这场会议的会参谋已由其他人开启。'
-        if exc.code == 'instance_draining':
-            return '这场会议的会参谋正在结束中，请稍后再试。'
-        if exc.code == 'instance_ended':
-            return '这场会议的会参谋已结束，请重新发送入会指令。'
-        if exc.code == 'claim_conflict':
-            title = exc.extra.get('conflicting_title')
-            meeting = f'（「{title}」）' if title else ''
-            return f'你已有一场会参谋会议{meeting}，请先结束或退出。'
-        if exc.code == 'not_supervisor':
-            return '只有会议组织者/主持人或获授权的参会者可以开启会参谋。'
-        if exc.code == 'not_invited':
-            return '你不在这场会议的邀请名单中，无法开启会参谋。'
-        if exc.code == 'not_in_meeting':
-            return '即时会议需要先进入会议，再开启会参谋。'
-        if exc.code == 'outside_window':
-            return ('现在还不能入会，请在会议开始前后再试；'
-                    '如果是即时会议，请先进入会议再发送「入会」。')
-        if exc.code == 'not_found':
-            return '未找到该会议或会议已结束'
-        if exc.code == 'invalid_state':
-            if 'revoked' in (exc.message or ''):
-                return '该订阅已被组织者撤销'
-            if 'expired' in (exc.message or ''):
-                return '这条订阅申请已过期，请重新申请。'
-            return '现在无法完成这个操作，请查看「状态」后再试。'
-        if exc.code == 'not_owner':
-            return '只有这场会参谋会议的负责人可以操作。'
-        if exc.code == 'advisor_unreachable':
-            return '暂时没有收到结果。请等 1 分钟后发送「状态」确认，先不要重复操作。'
-        if exc.code == 'auth_unavailable':
-            return '授权服务暂时不可用，请稍后重试。'
-        return '操作没成功，请稍后重试。'
-
-    # -- command handlers --------------------------------------------------------
-
-    def _cmd_join(self, sender, command, message_id):
-        """慢指令：立即回执，建会放后台，完成后主动通知。"""
-        self._reply(message_id,
-                    '正在入会…首次可能需要几十秒，期间无需重发。')
-        self._spawn_slow(self._user_lock(sender), sender,
-                         lambda: self._join_now(sender, command, message_id))
-
-    def _join_now(self, sender, command, message_id):
-        result = self.advisor.create_session(
-            sender, command.meeting_no, password=command.password,
-            message_id=message_id)
-        kind = '（即时会议）' if result.get('meeting_kind') == 'instant' else ''
-        self._dm(sender, f'已入会「{result["title"]}」{kind}。\n请确保会参谋客户端已开启。')
-
-    def _cmd_end(self, sender, command, message_id):
-        listing = self.advisor.list_sessions(sender).get('sessions', [])
-        target = None
-        if command.meeting_no:
-            target = next((s for s in listing if s['meeting_no'] == command.meeting_no), None)
-            if target is None:
-                self._reply(message_id, '未找到该会议的进行中会话')
-                return
-        elif listing:
-            target = listing[0]
-        if target is None:
-            self._reply(message_id, '当前没有进行中的会话')
-            return
-        result = self.advisor.end_session(target['session_id'], sender,
-                                          message_id=message_id)
-        phase = result['phase']
-        text = (f'「{target["title"]}」已结束。' if phase == 'ended'
-                else f'正在结束「{target["title"]}」，处理完成后会自动结束。')
-        self._reply(message_id, text)
-
-    def _pending_request_no(self, owner, state='requested'):
-        newest = None
-        for session in self.advisor.list_sessions(owner).get('sessions', []):
-            status = self.advisor.session_status(session['session_id'])
-            for row in status.get('subscriptions', []):
-                if row['state'] == state and (newest is None
-                                              or row['request_no'] > newest):
-                    newest = row['request_no']
-        return newest
-
-    def _cmd_approve(self, sender, command, message_id):
-        number = command.request_no or self._pending_request_no(sender)
-        if number is None:
-            self._reply(message_id, '当前没有待审批的订阅申请。')
-            return
-        result = self.advisor.decide_subscription(number, sender, 'approve',
-                                                  message_id=message_id)
-        self._reply(message_id, f'已批准订阅 #{result["request_no"]}，之后的回答将同时发送给对方。')
-
-    def _cmd_deny(self, sender, command, message_id):
-        number = command.request_no or self._pending_request_no(sender)
-        if number is None:
-            self._reply(message_id, '当前没有待审批的订阅申请。')
-            return
-        result = self.advisor.decide_subscription(number, sender, 'deny',
-                                                  message_id=message_id)
-        self._reply(message_id, f'已拒绝订阅 #{result["request_no"]}。')
-
-    def _cmd_revoke(self, sender, command, message_id):
-        if not command.request_no:
-            approved = []
-            for session in self.advisor.list_sessions(sender).get('sessions', []):
-                status = self.advisor.session_status(session['session_id'])
-                approved += [row['request_no'] for row in status.get('subscriptions', [])
-                             if row['state'] == 'approved']
-            if len(approved) == 1:
-                command = Command('revoke', request_no=approved[0])
-            elif not approved:
-                self._reply(message_id, '当前没有已批准的订阅。')
-                return
+            if task["kind"] == "text":
+                if self.model is None:
+                    raise ModelUnavailable("model is not configured")
+                now = datetime.datetime.fromtimestamp(
+                    self.clock(), ZoneInfo("Asia/Shanghai")
+                ).isoformat()
+                intent = self.model.plan(text, history, snapshot, now=now)
+                # Button clicks invalidate in-flight language interpretation.
+                if not self.store.finish_turn(
+                    scope,
+                    revision,
+                    text,
+                    json.dumps(
+                        {"action": intent.action, "reply": intent.reply},
+                        ensure_ascii=False,
+                    ),
+                ):
+                    self.store.task_state(task["task_id"], "stale")
+                    return True
+                card, new_snapshot = self._intent(task, intent, snapshot)
             else:
-                self._reply(message_id,
-                            '有多条已批准订阅，请指明编号：' +
-                            '、'.join(f'#{number}' for number in sorted(approved)))
-                return
-        result = self.advisor.revoke_subscription(command.request_no, sender,
-                                                  message_id=message_id)
-        self._reply(message_id, f'已撤销订阅 #{result["request_no"]}，对方将不再收到回答。')
-
-    def _cmd_unsubscribe(self, sender, command, message_id):
-        """Withdraw a pending request or cancel an approved subscription."""
-        pending = self.advisor.my_subscriptions(sender).get('subscriptions', [])
-        if command.meeting_no:
-            pending = [row for row in pending if row['meeting_no'] == command.meeting_no]
-        active = [row for row in pending if row['state'] in ('requested', 'approved')]
-        if not active:
-            self._reply(message_id, '你没有可取消的订阅。')
-            return
-        if len(active) > 1:
-            listing = '、'.join(f'#{row["request_no"]}（会议 {row["meeting_no"]}）'
-                               for row in active)
-            self._reply(message_id, f'你有多条订阅，请指明会议号：{listing}')
-            return
-        row = active[0]
-        result = self.advisor.revoke_subscription_by_subscriber(row['request_no'], sender,
-                                                                 message_id=message_id)
-        self._reply(message_id, f'已撤回待审批申请 #{result["request_no"]}，名额已释放。'
-                    if result['state'] == 'subscriber_cancelled' and row['state'] == 'requested'
-                    else f'已取消订阅 #{result["request_no"]}，不再接收该会议的回答。')
-
-    def _cmd_meetings(self, sender, command, message_id):
-        result = self.advisor.list_meetings(sender)
-        rows = result.get('meetings', [])
-        if not rows:
-            self._reply(message_id, '近期没有查到带视频会议链接的日历会议。')
-            return
-        import datetime
-        lines = []
-        for row in rows:
-            start = datetime.datetime.fromtimestamp(row['start_ts'])
-            end = datetime.datetime.fromtimestamp(row['end_ts'])
-            span = (f'{start.strftime("%m-%d %H:%M")}-{end.strftime("%H:%M")}'
-                    if start.date() == end.date()
-                    else f'{start.strftime("%m-%d %H:%M")} ~ {end.strftime("%m-%d %H:%M")}')
-            no = row.get('meeting_no')
-            no_text = f'会议号 {no}' if no else '无会议号'
-            flags = []
-            if row.get('in_progress'):
-                flags.append('进行中')
-            flags.append('你是组织者' if row.get('is_organizer') else '非组织者')
-            lines.append(f'《{row["title"]}》 {no_text} · {span} · {" · ".join(flags)}')
-        self._reply(message_id, '近期会议（例如：入会 123456789）：\n' + '\n'.join(lines))
-
-    def _cmd_status(self, sender, command, message_id):
-        listing = self.advisor.list_sessions(sender).get('sessions', [])
-        if not listing:
-            self._reply(message_id, '当前没有进行中的会话。')
-            return
-        lines = []
-        for session in listing:
-            status = self.advisor.session_status(session['session_id'])
-            state_text = {'requested': '待审批', 'approved': '已批准',
-                          'denied': '已拒绝', 'revoked': '已撤销',
-                          'expired': '已过期', 'subscriber_cancelled': '申请人已撤回',
-                          'owner_revoked': '已撤销'}
-            phase_text = {'running': '进行中', 'paused': '已暂停',
-                          'draining': '结束中', 'ended': '已结束'}
-            subs = [f'#{s["request_no"]} {state_text.get(s["state"], "已结束")}'
-                    for s in status.get('subscriptions', [])]
-            lines.append(f'「{session["title"]}」：{phase_text.get(session["phase"], "状态未知")}\n'
-                         f'订阅：{"、".join(subs) if subs else "无"}')
-        self._reply(message_id, '\n'.join(lines))
-
-    def _cmd_subscribe(self, sender, command, message_id):
-        result = self.advisor.create_subscription(sender, command.meeting_no,
-                                                  message_id=message_id)
-        if result.get('existing'):
-            self._reply(message_id,
-                        f'申请 #{result["request_no"]} 已在等待审批。'
-                        if result['state'] == 'requested' else '你已订阅该会议的回答。')
-            return
-        request_no = result['request_no']
-        owner = result['owner_open_id']
-        title = result.get('title') or command.meeting_no
-        meeting_no = result.get('meeting_no') or command.meeting_no
-        self._reply(message_id, f'已提交「{title}」的订阅申请，等待会议负责人同意。')
-        try:
-            if self.transport is None:
-                raise RuntimeError('no im transport wired')
-            applicant = result.get('subscriber_display') or sender
-            self.transport.send_dm(
-                owner, OutboundMessage(
-                    f'{applicant} 申请接收「{title}」（会议号 {meeting_no}）的会参谋回答。\n'
-                    f'回复「同意 #{request_no}」或「拒绝 #{request_no}」。', 'text'))
+                card, new_snapshot = self._dispatch(
+                    task, value["action"], value.get("arguments", {})
+                )
+            if new_snapshot is not None:
+                self.store.set_snapshot(scope, revision, new_snapshot)
+            self.store.task_state(
+                task["task_id"],
+                "sending",
+                prompt_version=getattr(self.model, "prompt_version", ""),
+                model=getattr(self.model, "model", ""),
+            )
+            self._send(
+                card,
+                actor,
+                scope,
+                reply_to=task["message_id"] if task["kind"] == "text" else "",
+                delivery_id="task:" + task["task_id"],
+            )
+            self.store.task_state(
+                task["task_id"],
+                "done",
+                prompt_version=getattr(self.model, "prompt_version", ""),
+                model=getattr(self.model, "model", ""),
+            )
+        except ModelUnavailable:
+            self._finish_error(
+                task,
+                view("会参谋", "对话服务暂时不可用，你仍可以点击按钮管理会议和订阅。"),
+            )
+        except AdvisorApiError as exc:
+            if exc.code == "advisor_unreachable":
+                self.store.task_state(
+                    task["task_id"], "pending", error="advisor_unreachable"
+                )
+                self._stop.wait(0.5)
+                return True
+            self._finish_error(
+                task,
+                self._error_view(
+                    exc.code,
+                    exc.extra,
+                    resume={
+                        "action": value.get("action", "meetings"),
+                        "arguments": value.get("arguments", {}),
+                    },
+                ),
+            )
         except Exception:
-            LOG.exception('approval request delivery failed (best-effort by design)')
+            LOG.exception("Bot task failed: %s", task["task_id"])
+            self.store.task_state(task["task_id"], "failed", error="processing_failed")
+        return True
 
-    # -- outbox poller -------------------------------------------------------------
+    def _finish_error(self, task, card):
+        self.store.task_state(task["task_id"], "sending")
+        try:
+            self._send(
+                card,
+                task["actor"],
+                task["scope"],
+                reply_to=task["message_id"] if task["kind"] == "text" else "",
+                delivery_id="task-error:" + task["task_id"],
+            )
+        except Exception:
+            self.store.task_state(
+                task["task_id"], "uncertain", error="delivery_unknown"
+            )
+            return
+        self.store.task_state(task["task_id"], "done")
+
+    def _intent(self, task, intent, snapshot):
+        name = intent.action
+        if name == "out_of_scope":
+            return view(
+                "会参谋", "我可以帮你管理会参谋会议和订阅，并解释这些功能的使用方式。"
+            ), None
+        if name in ("help", "explain"):
+            return view("会参谋", intent.reply or "选择下面的功能开始。"), None
+        if name in ("meetings", "status", "subscriptions"):
+            return self._dispatch(
+                task, name, {"filters": intent.filters} if name == "meetings" else {}
+            )
+        if intent.meeting_ref:
+            raw = json.loads(task["input"])["text"]
+            if intent.meeting_ref not in raw or name not in ("join", "subscribe"):
+                return view("请选择会议", "请从会议列表选择要操作的场次。"), None
+            try:
+                no, password = parse_meeting_reference(intent.meeting_ref)
+            except CommandError:
+                return view("会议引用无效", "请提供完整会议链接或 9 位会议号。"), None
+            return self._dispatch(
+                task,
+                name,
+                {
+                    "meeting_no": no,
+                    **({"password": password} if name == "join" else {}),
+                },
+            )
+        items = snapshot.get("items", [])
+        target = next((i for i in items if i["id"] == intent.target_id), None)
+        if target and name in target.get("allowed", []):
+            return self._dispatch(task, name, target["arguments"])
+        # Never pick the newest request or guess a target from a stale/missing snapshot.
+        if name in ("join", "subscribe"):
+            return self._meetings(task, {"filters": intent.filters, "choose": name})
+        if name in ("end", "approve", "deny", "revoke"):
+            return self._status(task)
+        return self._subscriptions(task)
+
+    def _dispatch(self, task, name, args):
+        if name in WRITES:
+            operation_id = str(uuid5(NAMESPACE_URL, "bot-operation:" + task["task_id"]))
+            self.store.remember_operation(operation_id, task)
+            self.advisor.enqueue_operation(operation_id, task["actor"], name, args)
+            return view(
+                "正在入会" if name == "join" else "正在处理",
+                "已接收操作，完成后会通知你，无需重复提交。",
+            ), None
+        if name == "meetings":
+            return self._meetings(task, args)
+        if name == "status":
+            return self._status(task)
+        if name == "subscriptions":
+            return self._subscriptions(task)
+        if name == "resume":
+            return self._dispatch(task, args["action"], args.get("arguments", {}))
+        return view("会参谋", "选择功能开始。"), None
+
+    def _meetings(self, task, args):
+        result = self.advisor.list_meetings(task["actor"])
+        rows = [r for r in result.get("meetings", []) if r.get("meeting_no")]
+        filters = args.get("filters", {})
+        rows = [
+            r
+            for r in rows
+            if (not filters.get("title") or filters["title"] in r["title"])
+            and r["start_ts"] >= filters.get("start_after", 0)
+            and r["start_ts"] < filters.get("start_before", 10**11)
+        ]
+        page = max(0, int(args.get("page", 0)))
+        selected = rows[page * 5 : (page + 1) * 5]
+        items, targets = [], []
+        for row in selected:
+            arguments = {"meeting_no": row["meeting_no"]}
+            if row.get("instance_key"):
+                arguments["instance_key"] = row["instance_key"]
+            start = datetime.datetime.fromtimestamp(
+                row["start_ts"], ZoneInfo("Asia/Shanghai")
+            )
+            end = datetime.datetime.fromtimestamp(
+                row["end_ts"], ZoneInfo("Asia/Shanghai")
+            )
+            text = (
+                f"**{escape_md(row['title'])}**\n"
+                f"{start:%m-%d %H:%M}–{end:%m-%d %H:%M} · 会议号 {row['meeting_no']}\n"
+                + ("进行中 · " if row.get("in_progress") else "")
+                + ("你是组织者" if row.get("is_organizer") else "非组织者")
+            )
+            # Subscription lookup is resolved at execution; a meeting occurrence
+            # is not itself a subscription grant.
+            buttons = [
+                action("入会", "join", arguments),
+                action("申请订阅", "subscribe", arguments),
+            ]
+            items.append({"text": text, "actions": buttons})
+            targets.append(
+                {
+                    "id": row.get("instance_key")
+                    or f"meeting:{row['meeting_no']}:{row['start_ts']}",
+                    "label": row["title"],
+                    "arguments": arguments,
+                    "allowed": ["join", "subscribe"],
+                }
+            )
+        nav = []
+        if page:
+            nav.append(
+                action("上一页", "meetings", {"page": page - 1, "filters": filters})
+            )
+        if (page + 1) * 5 < len(rows):
+            nav.append(
+                action("下一页", "meetings", {"page": page + 1, "filters": filters})
+            )
+        nav += [
+            action("刷新列表", "meetings", {"page": page, "filters": filters}),
+            *navigation()[1:],
+        ]
+        return view(
+            "会议列表",
+            "点击对应会议右侧的按钮。" if items else "没有符合条件的会议。",
+            items=items,
+            actions=nav,
+        ), {"items": targets, "page": page}
+
+    def _status(self, task):
+        actor = task["actor"]
+        sessions = self.advisor.list_sessions(actor).get("sessions", [])
+        items, targets = [], []
+        for session in sessions:
+            status = self.advisor.session_status(session["session_id"])
+            sid = session["session_id"]
+            args = {"session_id": sid}
+            collecting = any(
+                s.get("state") == "live" for s in status.get("sources", [])
+            )
+            buttons = (
+                [action("停止会参谋", "end", args, danger=True)]
+                if status["phase"] in ("running", "paused")
+                else []
+            )
+            items.append(
+                {
+                    "text": meeting_header(session["title"], session["meeting_no"])
+                    + "\n"
+                    + PHASES.get(status["phase"], "状态未知")
+                    + "\n"
+                    + ("客户端采集连接已建立" if collecting else "等待客户端开始采集"),
+                    "actions": buttons,
+                }
+            )
+            targets.append(
+                {
+                    "id": sid,
+                    "label": session["title"],
+                    "arguments": args,
+                    "allowed": ["end"],
+                }
+            )
+            for sub in status.get("subscriptions", []):
+                state = sub["state"]
+                number = sub["request_no"]
+                if state not in ("requested", "approved"):
+                    continue
+                args = {"request_no": number}
+                buttons = (
+                    [action("同意", "approve", args), action("拒绝", "deny", args)]
+                    if state == "requested"
+                    else [action("撤销订阅", "revoke", args, danger=True)]
+                )
+                label = (
+                    sub.get("subscriber_name")
+                    or sub.get("subscriber_open_id")
+                    or "参会者"
+                )
+                items.append(
+                    {
+                        "text": escape_md(label) + " · " + STATES[state],
+                        "actions": buttons,
+                    }
+                )
+                targets.append(
+                    {
+                        "id": f"subscription:{number}",
+                        "label": label,
+                        "arguments": args,
+                        "allowed": ["approve", "deny"]
+                        if state == "requested"
+                        else ["revoke"],
+                    }
+                )
+        return view(
+            "当前状态", "" if items else "当前没有进行中的会参谋会话。", items=items
+        ), {"items": targets}
+
+    def _subscriptions(self, task):
+        rows = self.advisor.my_subscriptions(task["actor"]).get("subscriptions", [])
+        items, targets = [], []
+        for row in rows:
+            if row["state"] not in ("requested", "approved"):
+                continue
+            args = {"request_no": row["request_no"]}
+            items.append(
+                {
+                    "text": meeting_header(row.get("title"), row["meeting_no"])
+                    + "\n"
+                    + STATES[row["state"]],
+                    "actions": [
+                        action(
+                            "撤回申请" if row["state"] == "requested" else "取消订阅",
+                            "unsubscribe",
+                            args,
+                        )
+                    ],
+                }
+            )
+            targets.append(
+                {
+                    "id": f"subscription:{row['request_no']}",
+                    "label": row.get("title", ""),
+                    "arguments": args,
+                    "allowed": ["unsubscribe"],
+                }
+            )
+        return view(
+            "我的订阅", "" if items else "当前没有待审批或已批准的订阅。", items=items
+        ), {"items": targets}
+
+    def _error_view(self, code, extra, *, resume=None):
+        if code != "authorization_required":
+            return view("操作未完成", ERRORS.get(code, "操作失败，请刷新状态后重试。"))
+        labels = {
+            "feishu": "授权飞书",
+            "nsdp": "提交版本计划凭据",
+            "jira": "提交 Jira 凭据",
+        }
+        missing = extra.get("missing_credentials") or [extra]
+        actions = []
+        for item in missing:
+            url = item.get("authorize_url") or item.get("submit_url")
+            if isinstance(url, str) and url.startswith(
+                ("https://", "http://127.0.0.1:", "http://localhost:")
+            ):
+                actions.append(
+                    {"label": labels.get(item.get("provider"), "前往授权"), "url": url}
+                )
+        if resume:
+            actions.append(action("检查并继续", "resume", resume))
+        actions += navigation()
+        return view(
+            "需要完成授权",
+            "请在授权页面完成操作，然后点击「检查并继续」。链接 10 分钟内有效。",
+            actions=actions,
+        )
+
+    def _notification_view(self, kind, payload, actor):
+        if kind.startswith("operation."):
+            name = payload["action"]
+            if kind != "operation.succeeded":
+                error = payload.get("error", {})
+                return self._error_view(
+                    error.get("code", ""),
+                    error,
+                    resume={"action": name, "arguments": payload.get("arguments", {})},
+                )
+            result = payload.get("result", {})
+            text = {
+                "join": "已入会，会参谋会话已建立。请确保会参谋客户端已开启；采集状态请查看当前状态。",
+                "end": "已接收停止请求，收尾完成后会另行通知。",
+                "subscribe": "订阅申请已提交，等待会议负责人同意。",
+                "approve": "已批准订阅，之后的新回答会发送给对方。",
+                "deny": "已拒绝订阅申请。",
+                "revoke": "已撤销订阅，对方不再接收新的回答。",
+                "unsubscribe": "已取消订阅或撤回待审批申请。",
+            }[name]
+            if name == "join" and result.get("phase") != "running":
+                text = (
+                    "会参谋会话已建立，当前状态："
+                    + PHASES.get(result.get("phase"), "状态未知")
+                    + "。"
+                )
+            if name == "unsubscribe" and result.get("state") == "subscriber_cancelled":
+                text = "已撤回待审批申请或取消订阅，不再接收新的回答。"
+            if name == "subscribe" and result.get("state") == "approved":
+                text = "你已订阅该会议，之后的新回答将发送给你。"
+            expected = {
+                "approve": "approved",
+                "deny": "denied",
+                "revoke": "owner_revoked",
+                "unsubscribe": "subscriber_cancelled",
+            }
+            if name in expected and result.get("state") != expected[name]:
+                text = (
+                    "该订阅当前状态："
+                    + STATES.get(result.get("state"), "状态未知")
+                    + "，本次没有改变已有结果。"
+                )
+            if name == "end" and result.get("phase") == "ended":
+                text = "会参谋已停止。"
+            return view("入会成功" if name == "join" else "操作结果", text)
+        if kind == "subscription.requested":
+            args = {"request_no": payload["request_no"]}
+            return view(
+                "订阅申请",
+                f"{escape_md(payload.get('subscriber_display') or payload['subscriber_open_id'])} "
+                f"申请接收「{escape_md(payload['title'])}」（会议号 {payload['meeting_no']}）的会参谋回答。",
+                actions=[
+                    action("同意", "approve", args),
+                    action("拒绝", "deny", args),
+                    *navigation(),
+                ],
+            )
+        if kind.startswith("subscription."):
+            state = kind.split(".", 1)[1]
+            return view(
+                "订阅结果", payload.get("text") or STATES.get(state, "订阅状态已更新")
+            )
+        labels = {
+            "session.paused": "会参谋已暂停",
+            "session.running": "会参谋已恢复",
+            "session.draining": "会参谋正在停止",
+            "session.ended": "会参谋已停止",
+        }
+        reason = {
+            "owner_presence": "负责人离会或回会，服务状态已同步。",
+            "meeting_ended": "飞书会议已结束。",
+            "idle_timeout": "长时间没有收到音频。",
+            "drain_deadline": "收尾达到时限，服务已停止。",
+            "manual": "停止请求已生效。",
+        }
+        return view(
+            labels.get(kind, "会参谋通知"),
+            meeting_header(payload.get("title"), payload.get("meeting_no", ""))
+            + "\n"
+            + payload.get("text", reason.get(payload.get("reason"), "状态已更新。")),
+        )
+
+    def _update_source(self, payload, card):
+        context = self.store.operation_context(payload.get("operation_id", ""))
+        old = self.store.card(context.get("source_card", ""))
+        if (
+            self.transport is not None
+            and old
+            and old["message_id"]
+            and hasattr(self.transport, "update_card")
+        ):
+            replacement = json.loads(old["view"])
+            args = payload.get("arguments", {})
+            name = payload.get("action")
+            updated = False
+            for item in replacement.get("items", []):
+                matching = [
+                    a
+                    for a in item.get("actions", [])
+                    if a["action"] == name and a.get("arguments") == args
+                ]
+                if matching:
+                    item["text"] += "\n**" + card["title"] + "**\n" + card["text"]
+                    item["actions"] = [
+                        a for a in item["actions"] if a["action"] not in WRITES
+                    ]
+                    updated = True
+            if not updated:
+                replacement = view(card["title"], card["text"])
+            updated_card = self.store.save_card(old["scope"], old["actor"], replacement)
+            self.store.bind_message(updated_card, old["message_id"])
+            try:
+                self.transport.update_card(
+                    old["message_id"], OutboundMessage.from_view(replacement)
+                )
+            except Exception:
+                LOG.warning(
+                    "source card update failed; result notification remains authoritative"
+                )
+
+    def poll_once(self):
+        if self.transport is None:
+            return
+        # Existing meeting-model replies retain Markdown and their established outbox contract.
+        for row in self.advisor.pending_outbox(limit=self.outbox_limit).get("rows", []):
+            payload = row.get("payload") or {}
+            text = payload.get("text", "")
+            if not row.get("recipient_open_id") or not text:
+                continue
+            if row.get("kind") == "reply" and row.get("meeting_no"):
+                text = (
+                    meeting_header(row.get("title"), row["meeting_no"]) + "\n\n" + text
+                )
+            try:
+                self.advisor.outbox_result(row["uuid"], "sending")
+                self.transport.send_dm(
+                    row["recipient_open_id"],
+                    OutboundMessage(
+                        text, payload.get("format", "text"), delivery_id=row["uuid"]
+                    ),
+                )
+            except Exception:
+                self.advisor.outbox_result(
+                    row["uuid"], "uncertain", error="delivery_unknown"
+                )
+            else:
+                self.advisor.outbox_result(row["uuid"], "sent")
+        for row in self.advisor.pending_notifications().get("notifications", []):
+            actor = row["recipient"]
+            payload = json.loads(row["payload"])
+            scope = self.store.latest_scope(actor, self.scope(actor))
+            card = self._notification_view(row["kind"], payload, actor)
+            if not self.advisor.notification_result(row["uuid"], "sending").get(
+                "claimed"
+            ):
+                continue
+            try:
+                mid = self._send(card, actor, scope, delivery_id=row["uuid"])
+            except DeliveryRejected:
+                self.advisor.notification_result(
+                    row["uuid"], "pending", error="explicit_rejection"
+                )
+            except Exception:
+                self.advisor.notification_result(
+                    row["uuid"], "uncertain", error="delivery_unknown"
+                )
+            else:
+                self.advisor.notification_result(row["uuid"], "sent", message_id=mid)
+                self._update_source(payload, card)
+                self.store.observe_event(scope, row["uuid"], card["title"])
+
+    def _execute_operations(self):
+        while not self._stop.is_set():
+            try:
+                rows = self.advisor.pending_operations().get("operations", [])
+                for row in rows:
+                    identifier = row["operation_id"]
+                    with self._operations_lock:
+                        if identifier in self._operations or len(self._operations) >= 4:
+                            continue
+                        self._operations.add(identifier)
+
+                    def execute(op=identifier):
+                        try:
+                            self.advisor.execute_operation(op)
+                        except Exception:
+                            LOG.warning(
+                                "operation execution interrupted; durable job will resume"
+                            )
+                        finally:
+                            with self._operations_lock:
+                                self._operations.discard(op)
+
+                    thread = threading.Thread(
+                        target=execute, name="bot-operation", daemon=True
+                    )
+                    thread.start()
+            except Exception:
+                LOG.warning("operation queue unavailable")
+            self._stop.wait(self.poll_interval)
 
     def start_polling(self):
-        if self._poller is not None:
+        if self._threads:
             return
         self._stop.clear()
 
-        def worker():
+        def tasks():
+            while not self._stop.is_set():
+                if not self.process_once():
+                    self._stop.wait(0.05)
+
+        def notifications():
             while not self._stop.is_set():
                 try:
                     self.poll_once()
                 except Exception:
-                    LOG.exception('outbox poll failed')
+                    LOG.warning("notification poll interrupted")
                 self._stop.wait(self.poll_interval)
 
-        self._poller = threading.Thread(target=worker, name='bot-outbox', daemon=True)
-        self._poller.start()
+        for target in (tasks, tasks, notifications, self._execute_operations):
+            thread = threading.Thread(target=target, daemon=True)
+            self._threads.append(thread)
+            thread.start()
 
-    def stop_polling(self, timeout=5):
+    def stop_polling(self, timeout=65):
         self._stop.set()
-        if self._poller is not None:
-            self._poller.join(timeout=timeout)
-
-    def poll_once(self):
-        pending = self.advisor.pending_outbox(limit=self.outbox_limit).get('rows', [])
-        for row in pending:
-            open_id = row.get('recipient_open_id')
-            payload = row.get('payload') or {}
-            text = payload.get('text', '')
-            format = payload.get('format', 'text')
-            if not open_id or not text:
-                continue
-            if row.get('kind') == 'reply' and row.get('meeting_no'):
-                header = meeting_header(row.get('title'), row['meeting_no'],
-                                        markdown=(format == 'markdown'))
-                text = f'{header}\n\n{text}'
-            message = _message(text, format)
-            # Two-phase send (STATE_MACHINES v2 §1.3): claim `sending` before
-            # touching Feishu so a crash mid-send lands in recoverable state
-            # instead of an untracked duplicate.
-            try:
-                self.advisor.outbox_result(row['uuid'], 'sending')
-            except AdvisorApiError as exc:
-                LOG.info('outbox claim skipped: uuid=%s (%s)', row['uuid'], exc.code)
-                continue
-            LOG.info('outbox delivering: uuid=%s -> %s format=%s text="%s"', row['uuid'],
-                     open_id, message.msg_format, text[:120])
-            try:
-                if self.transport is None:
-                    raise RuntimeError('no im transport wired')
-                self.transport.send_dm(open_id, message)
-            except Exception as exc:
-                LOG.warning('outbox delivery failed: uuid=%s -> %s (%s)',
-                            row['uuid'], open_id, exc.__class__.__name__)
-                self.advisor.outbox_result(row['uuid'], 'uncertain',
-                                           error=exc.__class__.__name__)
-                continue
-            LOG.info('outbox delivered: uuid=%s -> %s', row['uuid'], open_id)
-            self.advisor.outbox_result(row['uuid'], 'sent')
+        deadline = time.monotonic() + timeout
+        for thread in self._threads:
+            thread.join(max(0, deadline - time.monotonic()))
+        self._threads = []

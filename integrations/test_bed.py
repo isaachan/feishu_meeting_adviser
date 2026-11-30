@@ -154,32 +154,42 @@ class FakeImBus:
             self.dms.append((open_id, text))
         return f'om-dm-{len(self.dms)}'
 
-    def user_says(self, service, open_id, text):
+    def user_says(self, service, open_id, text, *, prepare=True):
+        if prepare and text.startswith(('结束会议','同意','拒绝','撤销')):
+            self.user_says(service,open_id,'状态',prepare=False)
+        elif prepare and text.startswith('取消订阅'):
+            self.user_says(service,open_id,'我的订阅',prepare=False)
         self._counter += 1
         with self._lock:
             before_replies = len(self.replies)
+            before_dms = len(self.dms)
         service.handle_message(open_id, text, f'om-in-{self._counter}')
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
             with self._lock:
                 if len(self.replies) > before_replies:
-                    return self.replies[-1][1]
+                    reply = self.replies[-1][1]
+                    break
             time.sleep(0.02)
-        return ''
+        else:
+            return ''
+        if getattr(reply,'view',{}).get('title') not in ('正在入会','正在处理'):
+            return reply
+        deadline=time.monotonic()+20
+        while time.monotonic()<deadline:
+            with self._lock:
+                results=[m for actor,m in self.dms[before_dms:] if actor==open_id
+                    and getattr(m,'view',{}).get('title') in ('入会成功','操作结果','操作未完成','需要完成授权')]
+            if results:return results[-1]
+            time.sleep(.02)
+        raise AssertionError(f'operation result missing: {text}')
 
     def join_says(self, service, open_id, text, *, timeout=20):
         """Send a slow 入会 command (T6): ack reply is immediate, the real
         outcome (success command / error link) arrives as a DM; returns both."""
-        with self._lock:
-            before = len(self.dms)
-        ack = self.user_says(service, open_id, text)
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            with self._lock:
-                if len(self.dms) > before:
-                    return ack, self.dms[-1][1]
-            time.sleep(0.02)
-        raise AssertionError('join outcome dm never arrived')
+        result = self.user_says(service,open_id,text)
+        ack = next((m for _,m in reversed(self.replies) if getattr(m,'view',{}).get('title')=='正在入会'), '')
+        return ack,result
 
     def dms_to(self, open_id):
         with self._lock:
@@ -262,9 +272,11 @@ class TestBed:
 
         from bot.advisor_client import AdvisorClient
         from bot.service import BotService
+        from bot_model_fixture import ScenarioModel
         self.bus = FakeImBus()
+        from bot_model_fixture import ScenarioModel
         self.service = BotService(AdvisorClient(f'http://127.0.0.1:{api_port}'),
-                                  self.bus, poll_interval=0.1)
+                                  self.bus, poll_interval=0.1, model=ScenarioModel())
         self.service.start_polling()
         return self
 
@@ -337,8 +349,9 @@ class TestBed:
         from bot.advisor_client import AdvisorClient
         from bot.service import BotService
         self.service.stop_polling()
+        from bot_model_fixture import ScenarioModel
         self.service = BotService(AdvisorClient(f'http://127.0.0.1:{api_port}'),
-                                  self.bus, poll_interval=0.1)
+                                  self.bus, poll_interval=0.1, model=ScenarioModel())
         self.service.start_polling()
 
     # conveniences for tests --------------------------------------------------

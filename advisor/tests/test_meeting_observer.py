@@ -188,7 +188,7 @@ class ObserverTests(unittest.TestCase):
         self.tick()
         self.assertIsNone(self.store.require_session(self.sid)['vc_meeting_id'])
         count = self.store.db.execute(
-            'SELECT count(*) FROM outbox WHERE session_id=?', (self.sid,)).fetchone()[0]
+            'SELECT count(*) FROM bot_notifications WHERE session_id=?', (self.sid,)).fetchone()[0]
         self.assertEqual(count, 1)
 
 

@@ -68,7 +68,7 @@ class S2DecisionTests(unittest.TestCase):
 
         # 结束会议 -> draining -> (pending cleared by bot) -> ended
         reply = bus.user_says(bed.service, 'ou_A', '结束会议')
-        self.assertIn('正在结束', reply)
+        self.assertIn('停止请求', reply)
         status = self.wait_phase(session_id, 'ended', timeout=30)
         self.assertEqual(status['phase'], 'ended')
 
@@ -90,8 +90,8 @@ class S2DecisionTests(unittest.TestCase):
         _, reply = bus.join_says(bed.service, 'ou_A', '入会 555000111')
         self.assertIn('已入会', reply)
         reply = bus.user_says(bed.service, 'ou_A', '状态')
-        self.assertIn('「会议 555000111」', reply)
-        self.assertIn('订阅：无', reply)
+        self.assertIn('会议 555000111', reply)
+        self.assertIn('等待客户端开始采集', reply)
         bus.user_says(bed.service, 'ou_A', '结束会议')
 
 

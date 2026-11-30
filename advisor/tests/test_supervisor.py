@@ -97,7 +97,8 @@ class AutoConsumeTests(SupervisorBase):
                                  error='model_failed', decision=None, elapsed_ms=1)
         self.supervisor._apply_result(result, 1000,
             {'remote_timings': {'tool_events': ['jira_authorization_required']}})
-        rows = self.im_rows(session['session_id'])
+        rows = [dict(content=r['payload']) for r in self.store.db.execute(
+            'SELECT payload FROM bot_notifications WHERE session_id=?',(session['session_id'],))]
         self.assertEqual(len(rows), 2)
         self.assertTrue(any('Jira' in row['content'] and 'jira/submit' in row['content']
                             for row in rows))

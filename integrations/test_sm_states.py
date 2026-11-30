@@ -66,7 +66,7 @@ class StateMatrixTests(unittest.TestCase):
         _ack, reply = bus.join_says(bed.service, 'ou_D', '入会 244000222')
         self.assertIn('已入会', reply)
         _ack, conflict = bus.join_says(bed.service, 'ou_D', '入会 244000333')
-        self.assertIn('请先结束或退出', conflict)
+        self.assertIn('已有一场会参谋会议或订阅', conflict)
         # 结束后可再建（不同实例）——占位只到 ended 为止
         bus.user_says(bed.service, 'ou_D', '结束会议 244000222')
         self.assertTrue(wait_until(lambda: all(
@@ -128,7 +128,8 @@ class StateMatrixTests(unittest.TestCase):
                 f'http://127.0.0.1:{bed.ports["api"]}/outbox/pending?limit=10')['rows']
             time.sleep(0.2)
         self.assertTrue(pending, 'no pending reply accumulated')
-        bus.user_says(bed.service, 'ou_H', '结束会议 244000444')
+        # The entire Bot is down: an independent admin request initiates shutdown.
+        bed.service.advisor._call('POST',f'/admin/sessions/{session_id}/end',{})
         # drain deadline (3s) forces ended even though IM cannot send
         forced = wait_until(lambda: next(
             s['phase'] == 'ended' for s in self.bed.admin_sessions()

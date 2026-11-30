@@ -237,6 +237,21 @@ def upgrade_schema(database: SQLiteDatabase) -> None:
             for statement in CONTROL_SCHEMA:
                 database.connection.execute(statement.replace('CREATE TABLE ', 'CREATE TABLE IF NOT EXISTS ').replace('CREATE INDEX ', 'CREATE INDEX IF NOT EXISTS '))
             database.connection.execute('PRAGMA user_version=13')
+        version = 13
+    if version == 13:
+        with database.transaction():
+            db = database.connection
+            for row in db.execute("SELECT o.*,s.title,s.meeting_no FROM outbox o JOIN sessions s "
+                                  "ON s.session_id=o.session_id WHERE o.kind='subscription_notice'").fetchall():
+                state = 'uncertain' if row['state']=='sending' else row['state']
+                db.execute("INSERT OR IGNORE INTO bot_notifications"
+                    "(uuid,event_id,recipient,session_id,kind,payload,state,created_at) VALUES (?,?,?,?,?,?,?,?)",
+                    (row['uuid'],row['uuid'],row['recipient_id'],row['session_id'],
+                     'subscription.legacy',encode({'text':row['content'],'title':row['title'],
+                                                  'meeting_no':row['meeting_no']}),state,row['created_ns']/1e9))
+                db.execute("UPDATE outbox SET state='cancelled' WHERE uuid=? AND state IN ('pending','sending')",
+                           (row['uuid'],))
+            db.execute('PRAGMA user_version=14')
     # fresh (0/empty) and unknown versions are judged by require_schema
 
 
@@ -345,6 +360,7 @@ class SessionStore:
                     raise StateError('session_claimed')
                 value = dict(binding_match)
                 value.pop('stream_token', None)
+                record_effect(tx, operation_id, {'session_id':value['session_id']})
                 return value, True
             instance_match = tx.connection.execute(
                 "SELECT * FROM sessions WHERE meeting_instance_key=? "
@@ -358,6 +374,7 @@ class SessionStore:
                     raise StateError('session_claimed')
                 value = dict(instance_match)
                 value.pop('stream_token', None)
+                record_effect(tx, operation_id, {'session_id':value['session_id']})
                 return value, True
             if vc_meeting_id is not None:
                 vc_match = tx.connection.execute(
@@ -372,6 +389,7 @@ class SessionStore:
                         raise StateError('session_claimed')
                     value = dict(vc_match)
                     value.pop('stream_token', None)
+                    record_effect(tx, operation_id, {'session_id':value['session_id']})
                     return value, True
             active_claim = tx.connection.execute(
                 'SELECT session_id FROM session_claims WHERE user_open_id=? AND active=1',
@@ -516,6 +534,10 @@ class SessionStore:
                  deadline, session_id))
             session_event(tx, session_id, phase, reason=reason, now=moment)
             if phase == 'ended':
+                for request in tx.connection.execute(
+                    "SELECT * FROM subscriptions WHERE session_id=? AND state='requested'",
+                    (session_id,)).fetchall():
+                    self._subscription_notice(tx, request, tx.sessions.require(session_id), 'expired', moment)
                 tx.connection.execute(
                     "UPDATE subscriptions SET state='expired',closed_by='system',decided_ns=? "
                     "WHERE session_id=? AND state='requested'",
@@ -562,6 +584,10 @@ class SessionStore:
             tx.connection.execute(
                 "UPDATE outbox SET state='uncertain',error='drain_deadline_inflight' "
                 "WHERE session_id=? AND kind='reply' AND state='sending'", (session_id,))
+            for request in tx.connection.execute(
+                "SELECT * FROM subscriptions WHERE session_id=? AND state='requested'",
+                (session_id,)).fetchall():
+                self._subscription_notice(tx, request, tx.sessions.require(session_id), 'expired', now)
             ns = int(now * 1_000_000_000)
             tx.connection.execute(
                 "UPDATE subscriptions SET state='expired',closed_by='system',decided_ns=? "
@@ -1003,12 +1029,10 @@ class SessionStore:
         notice_uuid = str(uuid5(NAMESPACE_URL,
                                 f'{provider}-notice:{session_id}:{int(moment // max(1.0, dedupe_s))}'))
         with self.unit_of_work() as tx:
-            tx.connection.execute(
-                "INSERT OR IGNORE INTO outbox(uuid,session_id,kind,content,evidence,"
-                "generation,created_ns,context_version,answer_uuid,channel,recipient_id,state) "
-                "VALUES (?,?,'reply',?,'{}',0,?,NULL,?,'im',?,'pending')",
-                (notice_uuid, session_id, content, int(moment * 1_000_000_000),
-                 notice_uuid, recipient_open_id))
+            session = tx.sessions.require(session_id)
+            emit(tx, 'authorization.notice', [recipient_open_id],
+                 {'text':content,'title':session['title'],'meeting_no':session['meeting_no']},
+                 event_id=notice_uuid,session_id=session_id,now=moment)
         return notice_uuid
 
     # -- snapshot / jobs / decisions ----------------------------------------
@@ -1269,13 +1293,13 @@ class SessionStore:
             content = f'{label}的订阅已被会议负责人取消，之后不会再收到回答。'
         else:
             content = f'你订阅{label}的申请已过期。如仍需要，请重新申请。'
-        notice_uuid = str(uuid5(NAMESPACE_URL, f'subscription-notice:{number}:{state}'))
         tx.connection.execute(
-            "INSERT OR IGNORE INTO outbox(uuid,session_id,kind,content,evidence,"
-            "generation,created_ns,context_version,answer_uuid,channel,recipient_id,state) "
-            "VALUES (?,?,'subscription_notice',?,'{}',0,?,NULL,?,'im',?,'pending')",
-            (notice_uuid, row['session_id'], content, int(moment * 1_000_000_000),
-             notice_uuid, row['subscriber_open_id']))
+            "UPDATE bot_notifications SET state='cancelled' WHERE event_id=? AND state='pending'",
+            (f'subscription:{number}:requested',))
+        emit(tx, 'subscription.' + state, [row['subscriber_open_id']],
+             {'text':content,'request_no':number,'session_id':row['session_id'],
+              'title':meeting['title'],'meeting_no':meeting['meeting_no']},
+             session_id=row['session_id'], event_id=f'subscription:{number}:{state}', now=moment)
 
     @staticmethod
     def _expire_due_requests(tx, moment, session_id=None):
@@ -1354,7 +1378,8 @@ class SessionStore:
                 'request_no': row['request_no'], 'session_id': session_id,
                 'meeting_no': session['meeting_no'], 'title': session['title'],
                 'subscriber_open_id': subscriber_open_id,
-                'approval_deadline_at': moment + approval_ttl_s}, session_id=session_id, now=moment)
+                'approval_deadline_at': moment + approval_ttl_s}, session_id=session_id,
+                 event_id=f'subscription:{row["request_no"]}:requested', now=moment)
             previous = ({'request_no': latest['request_no'], 'state': latest['state']}
                         if latest is not None else None)
         return {'request_no': row['request_no'], 'state': 'requested', 'existing': False,
@@ -1363,7 +1388,7 @@ class SessionStore:
                 'previous': previous,
                 'approval_deadline_at': row['approval_deadline_at']}
 
-    def decide_subscription(self, request_no, owner_open_id, decision, *, now=None):
+    def decide_subscription(self, request_no, owner_open_id, decision, *, now=None, operation_id=None):
         if decision not in ('approve', 'deny'):
             raise StorageError('invalid decision')
         moment = time.time() if now is None else now
@@ -1391,9 +1416,10 @@ class SessionStore:
                     'WHERE user_open_id=? AND session_id=? AND active=1',
                     (int(moment * 1_000_000_000), row['subscriber_open_id'],
                      row['session_id']))
+            record_effect(tx, operation_id, {'request_no':request_no,'state':settled['state']})
         return {'request_no': request_no, 'state': settled['state']}
 
-    def revoke_subscription(self, request_no, caller_open_id, *, now=None):
+    def revoke_subscription(self, request_no, caller_open_id, *, now=None, operation_id=None):
         """Subscriber withdraws requested or cancels approved; owner revokes approved."""
         moment = time.time() if now is None else now
         with self.unit_of_work() as tx:
@@ -1423,13 +1449,12 @@ class SessionStore:
                                                                 session['owner_open_id']))
                 keep.discard(row['subscriber_open_id'])
                 tx.outbox.cancel_pending_recipients(row['session_id'], keep)
-                approval_uuid = str(uuid5(NAMESPACE_URL,
-                                          f'subscription-notice:{request_no}:approved'))
                 tx.connection.execute(
-                    "UPDATE outbox SET state='cancelled' WHERE uuid=? AND state='pending'",
-                    (approval_uuid,))
+                    "UPDATE bot_notifications SET state='cancelled' WHERE event_id=? AND state='pending'",
+                    (f'subscription:{request_no}:approved',))
                 if caller_is_owner:
                     self._subscription_notice(tx, row, session, target, moment)
+            record_effect(tx, operation_id, {'request_no':request_no,'state':settled['state']})
         return {'request_no': request_no, 'state': settled['state']}
 
     @_locked

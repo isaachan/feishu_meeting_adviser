@@ -1,475 +1,364 @@
-"""Plan-1.5 acceptance: command parsing (legal/illegal/@mentions/password links)
-and full stub-mode command round trips through BotService."""
+"""Dialogue, item-level card controls, reliable notifications and context races."""
+
+import json
 import threading
-import time
 import unittest
 
 from bot.advisor_client import AdvisorApiError
-from bot.commands import CommandError, parse_command, parse_meeting_reference
+from bot.commands import CommandError, parse_meeting_reference
+from bot.model import Intent, ModelUnavailable
+from bot.runtime import DialogueStore
 from bot.service import BotService
-
-
-class MeetingReferenceTests(unittest.TestCase):
-    def test_nine_digit_number(self):
-        self.assertEqual(parse_meeting_reference(' 012345678 '), ('012345678', ''))
-
-    def test_join_link_with_password(self):
-        self.assertEqual(parse_meeting_reference('https://vc.feishu.cn/j/012345678/?pwd=secret'),
-                         ('012345678', 'secret'))
-
-    def test_illegal_references(self):
-        for bad in ('12345', '1234567890', 'http://vc.feishu.cn/j/012345678',
-                    'https://evil.com/j/012345678', 'https://vc.feishu.cn/j/abc',
-                    'https://vc.feishu.cn/j/012345678/?pwd=a&pwd=b', '', None,
-                    'https://vc.feishu.cn/other/012345678'):
-            with self.assertRaises(CommandError, msg=repr(bad)):
-                parse_meeting_reference(bad)
-
-
-class ParseCommandTests(unittest.TestCase):
-    def test_join(self):
-        command = parse_command('入会 123456789')
-        self.assertEqual((command.kind, command.meeting_no), ('join', '123456789'))
-        command = parse_command('入会 https://vc.feishu.cn/j/123456789?pwd=x1')
-        self.assertEqual((command.meeting_no, command.password), ('123456789', 'x1'))
-
-    def test_end_with_optional_meeting(self):
-        self.assertEqual(parse_command('结束会议').kind, 'end')
-        self.assertEqual(parse_command('结束会议 123456789').meeting_no, '123456789')
-
-    def test_approve_deny_forms(self):
-        self.assertEqual(parse_command('同意 #r12').request_no, 12)
-        self.assertEqual(parse_command('同意 #12').request_no, 12)
-        self.assertEqual(parse_command('拒绝 #r3').kind, 'deny')
-        with self.assertRaises(CommandError):
-            parse_command('同意 12')
-
-    def test_revoke_and_unsubscribe_forms(self):
-        self.assertEqual(parse_command('撤销 #7').request_no, 7)
-        self.assertEqual(parse_command('撤销').kind, 'revoke')
-        self.assertEqual(parse_command('取消订阅').kind, 'unsubscribe')
-        command = parse_command('取消订阅 123456789')
-        self.assertEqual((command.kind, command.meeting_no), ('unsubscribe', '123456789'))
-        self.assertEqual(parse_command('退订 123456789').kind, 'unsubscribe')
-
-    def test_status_and_mentions(self):
-        self.assertEqual(parse_command('状态').kind, 'status')
-        self.assertEqual(parse_command('@会参谋 状态').kind, 'status')
-        self.assertEqual(parse_command('@会参谋  入会 123456789').kind, 'join')
-
-    def test_subscribe_intent_from_plain_text(self):
-        command = parse_command('你好，我想收到会议 123456789 的信息')
-        self.assertEqual((command.kind, command.meeting_no), ('subscribe', '123456789'))
-        self.assertIsNone(parse_command('随便聊聊'))
-        self.assertIsNone(parse_command('@会参谋 在吗'))
 
 
 class FakeTransport:
     def __init__(self):
         self.replies = []
         self.dms = []
+        self.updates = []
 
-    def send_reply(self, message_id, text):
-        self.replies.append((message_id, text))
-        return f'om-reply-{len(self.replies)}'
+    def send_reply(self, identifier, message):
+        self.replies.append((identifier, message))
+        return "reply-" + str(len(self.replies))
 
-    def send_dm(self, open_id, text):
-        self.dms.append((open_id, text))
-        return f'om-dm-{len(self.dms)}'
+    def send_dm(self, actor, message):
+        self.dms.append((actor, message))
+        return "dm-" + str(len(self.dms))
+
+    def update_card(self, identifier, message):
+        self.updates.append((identifier, message))
+
+
+class FakeModel:
+    model = "fake-direct"
+    prompt_version = "test-v1"
+
+    def __init__(self, intent):
+        self.intent = intent
+        self.calls = []
+
+    def plan(self, text, history, snapshot, **kwargs):
+        self.calls.append((text, history, snapshot))
+        if isinstance(self.intent, Exception):
+            raise self.intent
+        return self.intent
 
 
 class FakeAdvisor:
     def __init__(self):
         self.calls = []
-        self.session = {'session_id': 's-abc123', 'meeting_no': '123456789',
-                         'title': '周会', 'phase': 'running', 'existing': False}
+        self.notifications = []
+        self.claimed = set()
         self.error = None
-        self.subscriptions = []
-        self.pending = []
-        self.meetings = {'now': 0, 'meetings': []}
-        self.my_subs = []
+        self.meetings = [
+            {
+                "meeting_no": str(123456789 + i),
+                "title": "会议" + str(i),
+                "instance_key": "occurrence-" + str(i),
+                "start_ts": 1000 + i * 3600,
+                "end_ts": 4600 + i * 3600,
+                "is_organizer": True,
+                "in_progress": False,
+            }
+            for i in range(7)
+        ]
 
-    def create_session(self, owner, meeting_no, *, password='', mic=False, message_id=''):
-        self.calls.append(('create_session', owner, meeting_no, message_id))
+    def list_meetings(self, actor):
         if self.error:
             raise self.error
-        result = dict(self.session)
-        return result
+        return {"meetings": self.meetings}
 
-    def list_sessions(self, owner):
-        self.calls.append(('list_sessions', owner))
-        return {'sessions': [{'session_id': self.session['session_id'],
-                              'meeting_no': '123456789', 'title': '周会',
-                               'phase': 'running', 'started_at': 1}]}
+    def list_sessions(self, actor):
+        return {
+            "sessions": [
+                {
+                    "session_id": "s-one",
+                    "title": "周会",
+                    "meeting_no": "123456789",
+                    "phase": "running",
+                }
+            ]
+        }
 
-    def session_status(self, session_id):
-        self.calls.append(('session_status', session_id))
-        return {'session_id': session_id, 'phase': 'running',
-                'model_state': 'idle', 'subscriptions': self.subscriptions}
+    def session_status(self, identifier):
+        return {
+            "phase": "running",
+            "sources": [],
+            "subscriptions": [
+                {"request_no": 7, "state": "requested", "subscriber_open_id": "ou_B"}
+            ],
+        }
 
-    def end_session(self, session_id, owner, *, message_id=''):
-        self.calls.append(('end_session', session_id, owner))
-        return {'session_id': session_id, 'phase': 'draining'}
+    def my_subscriptions(self, actor):
+        return {
+            "subscriptions": [
+                {
+                    "request_no": 8,
+                    "state": "approved",
+                    "meeting_no": "123456789",
+                    "title": "周会",
+                }
+            ]
+        }
 
-    def create_subscription(self, subscriber, meeting_no, *, message_id=''):
-        self.calls.append(('create_subscription', subscriber, meeting_no))
-        if self.error:
-            raise self.error
-        return {'request_no': 7, 'state': 'requested', 'existing': False,
-                'owner_open_id': 'ou_A', 'title': '周会', 'meeting_no': meeting_no,
-                'subscriber_display': 'kai.han'}
+    def enqueue_operation(self, identifier, actor, name, args):
+        self.calls.append((identifier, actor, name, args))
+        return {"state": "pending"}
 
-    def decide_subscription(self, request_no, owner, decision, *, message_id=''):
-        self.calls.append(('decide', request_no, owner, decision))
-        return {'request_no': request_no, 'state': 'approved' if decision == 'approve' else 'denied'}
+    def pending_outbox(self, **kwargs):
+        return {"rows": []}
 
-    def revoke_subscription(self, request_no, owner, *, message_id=''):
-        self.calls.append(('revoke', request_no, owner))
-        return {'request_no': request_no, 'state': 'owner_revoked'}
+    def pending_notifications(self):
+        return {"notifications": self.notifications}
 
-    def list_meetings(self, owner_open_id):
-        self.calls.append(('list_meetings', owner_open_id))
-        return self.meetings
-
-    def my_subscriptions(self, subscriber_open_id):
-        self.calls.append(('my_subscriptions', subscriber_open_id))
-        return {'subscriptions': list(self.my_subs)}
-
-    def revoke_subscription_by_subscriber(self, request_no, subscriber_open_id, *,
-                                           message_id=''):
-        self.calls.append(('revoke_by_subscriber', request_no))
-        return {'request_no': request_no, 'state': 'subscriber_cancelled'}
-
-    def pending_outbox(self, limit=10):
-        self.calls.append(('pending', limit))
-        return {'rows': list(self.pending)}
-
-    def outbox_result(self, uuid, status, *, error='', message_id=''):
-        self.calls.append(('result', uuid, status))
+    def notification_result(self, identifier, state, **kwargs):
+        if state == "sending":
+            if identifier in self.claimed:
+                return {"claimed": False}
+            self.claimed.add(identifier)
+        return {"claimed": True}
 
 
 class BotServiceTests(unittest.TestCase):
     def setUp(self):
+        self.now = 100
+        self.store = DialogueStore(clock=lambda: self.now)
+        self.addCleanup(self.store.close)
+        self.model = FakeModel(Intent("meetings"))
         self.transport = FakeTransport()
         self.advisor = FakeAdvisor()
-        self.service = BotService(self.advisor, self.transport,
-                                  poll_interval=0.05)
+        self.bot = BotService(
+            self.advisor,
+            self.transport,
+            store=self.store,
+            model=self.model,
+            clock=lambda: self.now,
+        )
+        self.counter = 0
 
-    def handle(self, text, *, sender='ou_A', message_id=None, name=''):
-        self.service.handle_message(sender, text, message_id or f'om-{abs(hash(text))}',
-                                    sender_name=name)
-        return self.transport.replies[-1][1] if self.transport.replies else ''
+    def say(self, text="自然语言", actor="ou_A"):
+        self.counter += 1
+        self.bot.handle_message(actor, text, "message-" + str(self.counter))
+        self.assertTrue(self.bot.process_once())
+        return self.transport.replies[-1][1]
 
-    def wait_dm(self, *, sender='ou_A', count=1, timeout=5.0):
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            dms = [text for open_id, text in self.transport.dms if open_id == sender]
-            if len(dms) >= count:
-                return dms
-            time.sleep(0.01)
-        raise AssertionError(f'dm never arrived (have {self.transport.dms})')
+    def click(self, item, actor="ou_A", event="event-one"):
+        return self.bot.handle_card(actor, item["value"], event)
 
-    def join_and_wait(self, *, sender='ou_A', message_id='om-1'):
-        ack = self.handle('入会 123456789', sender=sender, message_id=message_id)
-        return ack, self.wait_dm(sender=sender)[-1]
+    def test_one_card_with_per_item_join_buttons_and_pagination(self):
+        message = self.say()
+        self.assertEqual(len(self.transport.replies), 1)
+        self.assertEqual(len(message.view["items"]), 5)
+        self.assertTrue(
+            all(item["actions"][0]["label"] == "入会" for item in message.view["items"])
+        )
+        next_button = next(a for a in message.view["actions"] if a["label"] == "下一页")
+        self.click(next_button)
+        self.bot.process_once()
+        self.assertEqual(len(self.transport.dms[-1][1].view["items"]), 2)
+        self.assertEqual(
+            self.store.context(self.bot.scope("ou_A"))[1]["items"][0]["id"],
+            "occurrence-5",
+        )
 
-    def test_join_round_trip_renders_command(self):
-        ack, done = self.join_and_wait()
-        self.assertIn('正在入会', ack)
-        self.assertEqual(done, '已入会「周会」。\n请确保会参谋客户端已开启。')
-        self.assertNotIn('recorder real', done)
-        self.assertEqual(self.advisor.calls[0][:3], ('create_session', 'ou_A', '123456789'))
+    def test_button_bypasses_model_uses_bound_occurrence_and_deduplicates(self):
+        message = self.say()
+        button = message.view["items"][1]["actions"][0]
+        self.click(button)
+        self.bot.process_once()
+        self.click(button, event="another-event")
+        self.assertFalse(self.bot.process_once())
+        self.assertEqual(len(self.model.calls), 1)
+        self.assertEqual(len(self.advisor.calls), 1)
+        self.assertEqual(
+            self.advisor.calls[0][3],
+            {"meeting_no": "123456790", "instance_key": "occurrence-1"},
+        )
 
-    def test_instant_join_marks_meeting_kind(self):
-        self.advisor.session['meeting_kind'] = 'instant'
-        _, done = self.join_and_wait(message_id='om-instant')
-        self.assertIn('已入会「周会」（即时会议）', done)
+    def test_foreign_and_expired_buttons_cannot_execute(self):
+        message = self.say()
+        button = message.view["items"][0]["actions"][0]
+        self.assertEqual(self.click(button, actor="ou_B")["type"], "warning")
+        self.bot.process_once()
+        self.now = 701
+        self.assertEqual(self.click(button, event="expired")["type"], "warning")
+        self.bot.process_once()
+        self.assertEqual(self.advisor.calls, [])
 
-    def test_help_mentions_instant_join_sequence(self):
-        reply = self.handle('随便聊聊', message_id='om-help')
-        self.assertIn('即时会议：请先进入会议', reply)
+    def test_reference_to_second_item_uses_displayed_snapshot(self):
+        self.say()
+        self.model.intent = Intent("join", target_id="occurrence-1")
+        self.say("加入第二个")
+        self.assertEqual(self.advisor.calls[-1][3]["instance_key"], "occurrence-1")
+        self.assertEqual(self.model.calls[-1][2]["items"][1]["id"], "occurrence-1")
 
-    def test_join_duplicate_message_ignored(self):
-        self.service.handle_message('ou_A', '入会 123456789', 'om-dup')
-        count = len(self.transport.replies)
-        self.service.handle_message('ou_A', '入会 123456789', 'om-dup')
-        self.assertEqual(len(self.transport.replies), count)
+    def test_expired_snapshot_and_forged_model_target_show_selection(self):
+        self.say()
+        self.now = 701
+        self.model.intent = Intent("join", target_id="occurrence-1")
+        self.say("加入第二个")
+        self.assertEqual(self.advisor.calls, [])
+        self.assertEqual(len(self.transport.replies[-1][1].view["items"]), 5)
 
-    def test_join_does_not_block_other_commands(self):
-        """T6：慢入会期间，顺序 worker 可继续处理其他指令。"""
-        gate = threading.Event()
+    def test_explicit_reference_must_be_present_in_current_message(self):
+        self.model.intent = Intent("join", meeting_ref="123456789")
+        self.say("加入刚才那个")
+        self.assertFalse(self.advisor.calls)
+        self.say("帮我开启 123456789")
+        self.assertEqual(self.advisor.calls[-1][3]["meeting_no"], "123456789")
 
-        original = self.advisor.create_session
+    def test_unrelated_input_is_not_answered(self):
+        self.model.intent = Intent("out_of_scope", reply="通用问题的答案")
+        message = self.say("写个排序算法")
+        self.assertNotIn("通用问题的答案", message)
+        self.assertTrue(message.view["actions"])
 
-        def slow_create(owner, meeting_no, **kwargs):
-            gate.wait(timeout=5)
-            return original(owner, meeting_no, **kwargs)
-        self.advisor.create_session = slow_create
+    def test_no_legacy_parser_when_model_unavailable(self):
+        self.model.intent = ModelUnavailable()
+        self.say("入会 123456789")
+        self.assertFalse(self.advisor.calls)
+        button = self.transport.replies[-1][1].view["actions"][0]
+        self.click(button)
+        self.bot.process_once()
+        self.assertTrue(self.transport.dms[-1][1].view["items"])
 
-        ack = self.handle('入会 123456789', message_id='om-slow')
-        self.assertIn('正在入会', ack)
-        self.assertEqual(len(self.transport.dms), 0)  # not finished yet
-        # a second (fast) command completes while the join is still running
-        other = self.handle('结束会议', sender='ou_B', message_id='om-other')
-        self.assertIn('正在结束', other)
-        gate.set()
-        done = self.wait_dm()[-1]
-        self.assertIn('已入会「周会」', done)
+    def test_authorization_card_continues_original_target_without_text(self):
+        self.advisor.notifications = [
+            {
+                "uuid": "n-auth",
+                "recipient": "ou_A",
+                "kind": "operation.authorization_required",
+                "payload": json.dumps(
+                    {
+                        "action": "join",
+                        "arguments": {"meeting_no": "123456789", "instance_key": "one"},
+                        "error": {
+                            "code": "authorization_required",
+                            "missing_credentials": [
+                                {
+                                    "provider": "feishu",
+                                    "authorize_url": "https://auth.example/one",
+                                }
+                            ],
+                        },
+                    }
+                ),
+            }
+        ]
+        self.bot.poll_once()
+        message = self.transport.dms[-1][1]
+        resume = next(a for a in message.view["actions"] if a["label"] == "检查并继续")
+        self.click(resume)
+        self.bot.process_once()
+        self.click(resume, event="resume-repeat")
+        self.assertFalse(self.bot.process_once())
+        self.assertEqual(
+            self.advisor.calls[-1][3],
+            {"meeting_no": "123456789", "instance_key": "one"},
+        )
 
-    def test_join_same_user_resends_serialize(self):
-        """重发入会按用户串行，最终各收到一次完成 DM。"""
-        self.handle('入会 123456789', message_id='om-r1')
-        self.handle('入会 123456789', message_id='om-r2')
-        dms = self.wait_dm(count=2)
-        self.assertTrue(all('已入会「周会」' in text for text in dms))
-
-    def test_authorization_required_sends_link(self):
-        self.advisor.error = AdvisorApiError(
-            409, 'authorization_required', '', {'authorize_url': 'https://x/oauth?state=1'})
-        _, done = self.join_and_wait(message_id='om-2')
-        self.assertIn('授权', done)
-        self.assertIn('https://x/oauth?state=1', done)
-
-    def test_nsdp_authorization_required_sends_submit_link(self):
-        self.advisor.error = AdvisorApiError(
-            409, 'authorization_required', '',
-            {'provider': 'nsdp', 'submit_url': 'https://x/nsdp/submit?state=9'})
-        _, done = self.join_and_wait(message_id='om-2n')
-        self.assertIn('版本计划凭据', done)
-        self.assertIn('https://x/nsdp/submit?state=9', done)
-        self.assertNotIn('authorize_url', done)
-
-    def test_join_reports_all_missing_credentials(self):
-        self.advisor.error = AdvisorApiError(409, 'authorization_required', '', {
-            'missing_credentials': [
-                {'provider': 'feishu', 'authorize_url': 'https://x/oauth'},
-                {'provider': 'nsdp', 'submit_url': 'https://x/nsdp'},
-                {'provider': 'jira', 'submit_url': 'https://x/jira'}]})
-        _, done = self.join_and_wait(message_id='om-all')
-        for text in ('授权飞书', '版本计划凭据', 'Jira 凭据', 'https://x/oauth',
-                      'https://x/nsdp', 'https://x/jira', '重新发送「入会」'):
-            self.assertIn(text, done)
-
-    def test_nsdp_unavailable_message(self):
-        self.advisor.error = AdvisorApiError(409, 'nsdp_unavailable', '')
-        _, done = self.join_and_wait(message_id='om-2u')
-        self.assertIn('版本计划暂时无法查询', done)
-
-    def test_four_rejections_have_reasons(self):
-        for code, word in (('meeting_not_found', '未在日历中找到'),
-                           ('not_organizer', '组织者'),
-                           ('outside_window', '会议开始前后'),
-                           ('auth_unavailable', '授权服务暂时不可用')):
-            self.advisor.error = AdvisorApiError(409, code, '')
-            self.transport.dms.clear()
-            _, done = self.join_and_wait(message_id=f'om-{code}')
-            self.assertIn(word, done, code)
-
-    def test_meeting_not_found_suggests_instant_join_sequence(self):
-        self.advisor.error = AdvisorApiError(409, 'meeting_not_found', '')
-        _, done = self.join_and_wait(message_id='om-instant-hint')
-        self.assertIn('如果是即时会议', done)
-        self.assertIn('先', done)
-
-    def test_unreachable_message_hints_verify_via_status(self):
-        self.advisor.error = AdvisorApiError(503, 'advisor_unreachable', 'TimeoutError')
-        self.transport.dms.clear()
-        _, done = self.join_and_wait(message_id='om-unreach')
-        self.assertIn('暂时没有收到结果', done)
-        self.assertIn('状态', done)
-
-    def test_end_picks_latest_session(self):
-        reply = self.handle('结束会议', message_id='om-3')
-        self.assertIn('正在结束「周会」', reply)
-
-    def test_subscribe_flow_notifies_owner(self):
-        reply = self.handle('我想收到会议 123456789 的信息', sender='ou_B', message_id='om-4')
-        self.assertIn('已提交「周会」的订阅申请', reply)
+    def test_notification_claim_prevents_repeated_delivery(self):
+        self.advisor.notifications = [
+            {
+                "uuid": "n",
+                "recipient": "ou_A",
+                "kind": "session.paused",
+                "payload": json.dumps(
+                    {
+                        "meeting_no": "123456789",
+                        "title": "周会",
+                        "reason": "owner_presence",
+                    }
+                ),
+            }
+        ]
+        self.bot.poll_once()
+        self.bot.poll_once()
         self.assertEqual(len(self.transport.dms), 1)
-        owner_dm = self.transport.dms[0]
-        self.assertEqual(owner_dm[0], 'ou_A')
-        self.assertIn('kai.han 申请接收「周会」（会议号 123456789）', owner_dm[1])
-        self.assertIn('同意 #7', owner_dm[1])
-        self.assertIn('等待会议负责人同意', reply)
+        self.assertEqual(self.transport.dms[0][1].view["title"], "会参谋已暂停")
 
-    def test_approve_flow(self):
-        self.handle('同意 #7', message_id='om-5')
-        self.assertIn('已批准', self.transport.replies[-1][1])
+    def test_click_invalidates_model_inflight_result(self):
+        message = self.say()
+        button = message.view["items"][0]["actions"][0]
+        entered = threading.Event()
+        release = threading.Event()
 
-    def test_subscriber_unsubscribes_self(self):
-        self.advisor.my_subs = [
-            {'request_no': 7, 'meeting_no': '123456789', 'state': 'approved'},
-            {'request_no': 4, 'meeting_no': '999888777', 'state': 'denied'}]
-        reply = self.handle('取消订阅', sender='ou_B', message_id='om-6')
-        self.assertIn('已取消订阅 #7', reply)
-        self.advisor.my_subs = [
-            {'request_no': 7, 'meeting_no': '123456789', 'state': 'approved'},
-            {'request_no': 9, 'meeting_no': '999888777', 'state': 'approved'}]
-        reply = self.handle('取消订阅', sender='ou_B', message_id='om-6c')
-        self.assertIn('请指明会议号', reply)
-        reply = self.handle('取消订阅 999888777', sender='ou_B', message_id='om-6d')
-        self.assertIn('已取消订阅 #9', reply)
+        def plan(*args, **kwargs):
+            entered.set()
+            release.wait(3)
+            return Intent("join", target_id="occurrence-1")
 
-    def test_subscriber_withdraws_requested_subscription(self):
-        self.advisor.my_subs = [
-            {'request_no': 12, 'meeting_no': '123456789', 'state': 'requested'}]
-        reply = self.handle('取消订阅', sender='ou_B', message_id='om-withdraw')
-        self.assertIn('已撤回待审批申请 #12', reply)
-        self.assertIn(('revoke_by_subscriber', 12), self.advisor.calls)
+        self.model.plan = plan
+        self.bot.handle_message("ou_A", "加入第二个", "slow")
+        worker = threading.Thread(target=self.bot.process_once)
+        worker.start()
+        self.assertTrue(entered.wait(1))
+        self.click(button)
+        release.set()
+        worker.join(3)
+        self.assertFalse(self.advisor.calls)
+        self.bot.process_once()
+        self.assertEqual(self.advisor.calls[0][3]["instance_key"], "occurrence-0")
 
-    def test_v2_error_codes_have_user_wording(self):
-        from bot.advisor_client import AdvisorApiError
-        cases = {
-            'meeting_ambiguous': '多个场次',
-            'session_claimed': '已由其他人开启',
-            'instance_draining': '正在结束中',
-            'instance_ended': '请重新发送入会指令',
-            'claim_conflict': '已有一场会参谋会议',
-            'not_supervisor': '获授权的参会者',
-            'not_invited': '邀请名单',
-            'not_in_meeting': '先进入会议',
-        }
-        for code, keyword in cases.items():
-            self.advisor.error = AdvisorApiError(409, code, 'state machine rejected')
-            self.transport.dms.clear()
-            self.handle('入会 123456789', message_id=f'om-{code}')
-            reply = self.wait_dm()[-1]
-            self.assertIn(keyword, reply)
+    def test_same_message_deduplicated_and_context_isolated(self):
+        self.say("我的会议", "ou_A")
+        self.bot.handle_message("ou_A", "重复", "message-1")
+        self.assertFalse(self.bot.process_once())
+        self.say("另一个人", "ou_B")
+        self.assertEqual(self.model.calls[-1][1], [])
+        self.assertEqual(self.model.calls[-1][2], {})
 
-    def test_claim_conflict_names_occupied_meeting(self):
-        error = AdvisorApiError(409, 'claim_conflict', '',
-                                {'conflicting_title': '周会'})
-        self.assertEqual(self.service._advisor_error_text(error),
-                         '你已有一场会参谋会议（「周会」），请先结束或退出。')
-
-    def test_duplicate_requested_does_not_notify_owner_again(self):
-        self.advisor.create_subscription = lambda *args, **kwargs: {
-            'request_no': 12, 'state': 'requested', 'existing': True}
-        reply = self.handle('我想收到会议 123456789 的信息',
-                            sender='ou_B', message_id='om-repeat-request')
-        self.assertIn('申请 #12 已在等待审批', reply)
-        self.assertEqual(self.transport.dms, [])
-
-    def test_meetings_listing(self):
-        self.advisor.meetings = {'now': 0, 'meetings': [
-            {'meeting_no': '123456789', 'title': '周会', 'start_ts': 1790000000,
-             'end_ts': 1790003600, 'is_organizer': True, 'in_progress': False},
-            {'meeting_no': None, 'title': '无链接会', 'start_ts': 1790100000,
-             'end_ts': 1790103600, 'is_organizer': False, 'in_progress': False}]}
-        reply = self.handle('会议列表', message_id='om-m1')
-        self.assertIn('《周会》 会议号 123456789', reply)
-        self.assertIn('你是组织者', reply)
-        self.assertIn('无会议号', reply)
-        self.assertIn('非组织者', reply)
-
-    def test_meetings_parse_forms(self):
-        self.assertEqual(parse_command('会议列表').kind, 'meetings')
-        self.assertEqual(parse_command('会议').kind, 'meetings')
-
-    def test_approve_without_number_uses_newest_pending(self):
-        self.advisor.subscriptions = [
-            {'request_no': 3, 'subscriber_open_id': 'ou_C', 'state': 'requested'},
-            {'request_no': 9, 'subscriber_open_id': 'ou_B', 'state': 'requested'}]
-        reply = self.handle('同意', message_id='om-approve-plain')
-        self.assertIn('#9', reply)
-
-    def test_revoke_without_number_needs_unique_approved(self):
-        self.advisor.subscriptions = [
-            {'request_no': 5, 'subscriber_open_id': 'ou_B', 'state': 'approved'}]
-        reply = self.handle('撤销', message_id='om-revoke-plain')
-        self.assertIn('已撤销', reply)
-        self.advisor.subscriptions = [
-            {'request_no': 5, 'subscriber_open_id': 'ou_B', 'state': 'approved'},
-            {'request_no': 8, 'subscriber_open_id': 'ou_C', 'state': 'approved'}]
-        reply = self.handle('撤销', message_id='om-revoke-two')
-        self.assertIn('#5', reply)
-        self.assertIn('#8', reply)
-
-    def test_status_lists_sessions(self):
-        reply = self.handle('状态', message_id='om-8')
-        self.assertIn('「周会」：进行中', reply)
-        self.assertNotIn('idle', reply)
-
-    def test_help_on_unknown(self):
-        help_text = self.handle('随便聊聊', message_id='om-9')
-        self.assertIn('入会 123456789\n', help_text)
-        self.assertIn('同意 #7\n拒绝 #7\n', help_text)
-        self.assertIn('我想收到会议 123456789 的信息', help_text)
-        self.assertNotIn('链接', help_text)
-
-    def test_outbox_poll_delivers_and_acks(self):
-        self.advisor.pending = [{'uuid': 'u-1', 'kind': 'reply', 'channel': 'im',
-                                 'recipient_open_id': 'ou_A', 'session_id': 's-abc123',
-                                 'payload': {'text': '回答内容'}, 'created_at': 1,
-                                 'attempts': 0}]
-        self.service.poll_once()
-        self.assertEqual(self.transport.dms[-1], ('ou_A', '回答内容'))
-        self.assertIn(('result', 'u-1', 'sent'), self.advisor.calls)
-
-    def test_outbox_poll_preserves_markdown_format(self):
-        self.advisor.pending = [{'uuid': 'u-md', 'kind': 'reply', 'channel': 'im',
-                                 'recipient_open_id': 'ou_A', 'session_id': 's-abc123',
-                                 'payload': {'text': '**回答**', 'format': 'markdown'},
-                                 'created_at': 1, 'attempts': 0}]
-        self.service.poll_once()
-        delivered = self.transport.dms[-1][1]
-        self.assertEqual(delivered, '**回答**')
-        self.assertEqual(delivered.msg_format, 'markdown')
-
-    def test_outbox_reply_prepends_meeting_header(self):
-        self.advisor.pending = [{'uuid': 'u-hdr', 'kind': 'reply', 'channel': 'im',
-                                 'recipient_open_id': 'ou_A', 'session_id': 's-abc123',
-                                 'title': 'Q3 [预算] 周会', 'meeting_no': '123456789',
-                                 'payload': {'text': '**回答**', 'format': 'markdown'},
-                                 'created_at': 1, 'attempts': 0}]
-        self.service.poll_once()
-        delivered = self.transport.dms[-1][1]
-        self.assertEqual(delivered,
-                         '**Q3 \\[预算\\] 周会**（会议号 123456789）\n\n**回答**')
-        self.assertEqual(delivered.msg_format, 'markdown')
-
-    def test_outbox_reply_header_falls_back_to_meeting_no(self):
-        self.advisor.pending = [{'uuid': 'u-hdr2', 'kind': 'reply', 'channel': 'im',
-                                 'recipient_open_id': 'ou_A', 'session_id': 's-abc123',
-                                 'title': '', 'meeting_no': '987654321',
-                                 'payload': {'text': '回答', 'format': 'text'},
-                                 'created_at': 1, 'attempts': 0}]
-        self.service.poll_once()
-        self.assertEqual(self.transport.dms[-1][1], '会议 987654321\n\n回答')
-
-    def test_subscription_notice_keeps_body_without_header(self):
-        self.advisor.pending = [{'uuid': 'sub-8', 'kind': 'subscription_notice',
-                                 'channel': 'im', 'recipient_open_id': 'ou_B',
-                                 'session_id': 's-abc123', 'title': '周会',
-                                 'meeting_no': '123456789',
-                                 'payload': {'text': '你订阅的「周会」（会议号 123456789）已获同意。'},
-                                 'created_at': 1, 'attempts': 0}]
-        self.service.poll_once()
-        self.assertEqual(self.transport.dms[-1][1],
-                         '你订阅的「周会」（会议号 123456789）已获同意。')
-
-    def test_subscription_result_notice_reaches_applicant(self):
-        self.advisor.pending = [{'uuid': 'sub-7-approved',
-                                 'kind': 'subscription_notice', 'channel': 'im',
-                                 'recipient_open_id': 'ou_B', 'session_id': 's-abc123',
-                                 'payload': {'text': '你订阅的「周会」已获同意，之后会收到会参谋的回答。'}}]
-        self.service.poll_once()
-        self.assertEqual(self.transport.dms[-1][0], 'ou_B')
-        self.assertIn('已获同意', self.transport.dms[-1][1])
-        self.assertIn(('result', 'sub-7-approved', 'sent'), self.advisor.calls)
-
-    def test_outbox_poll_uncertain_on_failure(self):
-        class BrokenTransport(FakeTransport):
-            def send_dm(self, open_id, text):
-                raise TimeoutError('feishu timeout')
-
-        self.service.transport = BrokenTransport()
-        self.advisor.pending = [{'uuid': 'u-2', 'kind': 'reply', 'channel': 'im',
-                                 'recipient_open_id': 'ou_A', 'session_id': 's',
-                                 'payload': {'text': 'x'}, 'created_at': 1, 'attempts': 0}]
-        self.service.poll_once()
-        self.assertIn(('result', 'u-2', 'uncertain'), self.advisor.calls)
+    def test_model_reply_remains_markdown(self):
+        self.model.intent = Intent(
+            "explain", reply="**说明**\n- 等待负责人批准", topic="subscriptions"
+        )
+        message = self.say("如何订阅")
+        self.assertEqual(message.msg_format, "markdown")
+        self.assertIn("**说明**", message.view["text"])
 
 
-if __name__ == '__main__':
-    unittest.main()
+class MeetingReferenceTests(unittest.TestCase):
+    def test_validation_retained_without_command_parser(self):
+        self.assertEqual(
+            parse_meeting_reference("https://vc.feishu.cn/j/012345678?pwd=one"),
+            ("012345678", "one"),
+        )
+        for bad in (
+            "12345",
+            "https://evil.example/j/012345678",
+            "http://vc.feishu.cn/j/012345678",
+        ):
+            with self.assertRaises(CommandError):
+                parse_meeting_reference(bad)
+
+
+class NotificationRetryTests(unittest.TestCase):
+    setUp = BotServiceTests.setUp
+
+    def test_known_rejection_can_retry_but_unknown_send_stays_uncertain(self):
+        from bot.render import DeliveryRejected
+
+        outcomes = []
+        original = self.advisor.notification_result
+
+        def ack(identifier, state, **kwargs):
+            outcomes.append(state)
+            return original(identifier, state, **kwargs)
+
+        self.advisor.notification_result = ack
+        self.advisor.notifications = [
+            {
+                "uuid": "retry-one",
+                "recipient": "ou_A",
+                "kind": "session.ended",
+                "payload": json.dumps({"title": "周会", "meeting_no": "123456789"}),
+            }
+        ]
+        self.transport.send_dm = lambda *a: (_ for _ in ()).throw(DeliveryRejected())
+        self.bot.poll_once()
+        self.assertEqual(outcomes, ["sending", "pending"])
+        outcomes.clear()
+        self.advisor.claimed.clear()
+        self.transport.send_dm = lambda *a: (_ for _ in ()).throw(TimeoutError())
+        self.bot.poll_once()
+        self.assertEqual(outcomes, ["sending", "uncertain"])

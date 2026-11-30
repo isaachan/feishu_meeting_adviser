@@ -7,7 +7,7 @@ from bot.render import (MAX_MARKDOWN_BYTES, OutboundMessage, escape_md,
 
 
 def card_text(rendered):
-    return rendered.content['elements'][0]['text']['content']
+    return rendered.content['body']['elements'][0]['content']
 
 
 class RenderTests(unittest.TestCase):

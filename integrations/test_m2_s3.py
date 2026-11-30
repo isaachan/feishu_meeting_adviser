@@ -4,7 +4,6 @@ Fan-out forward-only, revoke stops bleeding, organizer+subscriber both
 receive, ended/draining refuse subscriptions, idempotent reapply, denied
 reapply walks a fresh approval — REQUIREMENTS S3 boundaries one by one.
 """
-import re
 import time
 import unittest
 from urllib import request
@@ -79,11 +78,14 @@ class S3SubscriptionTests(unittest.TestCase):
         reply = self.bed.bus.user_says(self.bed.service, applicant,
                                        f'我想收到会议 {meeting_no} 的信息')
         self.assertIn('订阅申请', reply)
-        new = self.bed.bus.dms_to(owner)[before:]
-        for text in new:
-            match = re.search(r'同意 #(\d+)', text)
-            if match:
-                return reply, int(match.group(1))
+        deadline=time.monotonic()+5
+        while time.monotonic()<deadline:
+            new=self.bed.bus.dms_to(owner)[before:]
+            for message in new:
+                card=getattr(message,'view',{})
+                if card.get('title')=='订阅申请':
+                    return reply,card['actions'][0]['arguments']['request_no']
+            time.sleep(.02)
         self.fail(f'no approval request reached owner {owner}: {new}')
 
     def test_full_s3_flow_forward_only_and_revoke(self):
@@ -92,9 +94,10 @@ class S3SubscriptionTests(unittest.TestCase):
 
         # 小B subscribes; organizer gets the approval request (#rN in its DM)
         _reply_b, request_no = self.subscribe('ou_B', 'ou_A', '444000444')
-        approval = [t for t in bus.dms_to('ou_A') if f'同意 #{request_no}' in t]
+        approval = [t for t in bus.dms_to('ou_A') if getattr(t,'view',{}).get('title')=='订阅申请'
+                    and t.view['actions'][0]['arguments']['request_no']==request_no]
         self.assertTrue(approval, f'approval request missing: {bus.dms_to("ou_A")[-2:]}')
-        self.assertIn('（会议号 444000444）', approval[0])
+        self.assertIn('444000444', approval[0])
 
         # first decision (before approval) reached only 小A
         first_batch = self.wait_reply_dm('ou_A', 1)
@@ -169,14 +172,14 @@ class S3SubscriptionTests(unittest.TestCase):
         bus.user_says(bed.service, 'ou_D', '结束会议')
         time.sleep(1.5)
         reply = bus.user_says(bed.service, 'ou_B', '我想收到会议 666000666 的信息')
-        self.assertIn('未找到该会议或会议已结束', reply)
+        self.assertIn('未找到该会议或申请', reply)
 
     def test_pending_request_can_be_withdrawn_then_reapplied(self):
         bed, bus = self.bed, self.bed.bus
         self.open_and_stream('777000777', frames=0, owner='ou_E')
         _first, first_no = self.subscribe('ou_F', 'ou_E', '777000777')
         withdrawn = bus.user_says(bed.service, 'ou_F', '取消订阅 777000777')
-        self.assertIn(f'已撤回待审批申请 #{first_no}', withdrawn)
+        self.assertIn('已撤回待审批申请', withdrawn)
         _second, second_no = self.subscribe('ou_F', 'ou_E', '777000777')
         self.assertGreater(second_no, first_no)
         self.assertEqual(bed.advisor_db_read(

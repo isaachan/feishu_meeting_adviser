@@ -14,7 +14,7 @@ from .errors import StateError, StorageError
 from .control import SCHEMA as CONTROL_SCHEMA
 from .models import JobState, ReplyState
 
-SCHEMA_VERSION = 13
+SCHEMA_VERSION = 14
 
 # Synthetic calendar id for instant meetings that have no calendar event. The
 # recorder/ingest binding stays ``<calendar_id>/<event_id>``; for instant

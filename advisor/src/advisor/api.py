@@ -13,6 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib import parse
 
 from .auth_client import AuthorizationRequired, AuthUnavailable
+from .control import record_effect
 from .errors import StateError, StorageError
 from .feishu_docs import DocsFetch
 from .persistence import ADHOC_CALENDAR_ID, meeting_instance_key
@@ -234,6 +235,8 @@ class AdvisorApi:
                 or active['meeting_instance_key'] == meeting_ref['instance_key']):
             LOG.info('session reuse: session=%s meeting=%s owner=%s',
                      active['session_id'], meeting_no, owner)
+            with self.store.unit_of_work() as tx:
+                record_effect(tx,body.get('_bot_operation_id'),{'session_id':active['session_id']})
             return self._session_response(dict(active), existing=True)
 
         try:
@@ -689,7 +692,8 @@ class AdvisorApi:
             raise ApiError(409, 'meeting_ambiguous',
                            'multiple active sessions share this meeting number')
         target = targets[0]
-        if body.get('session_id') and target['session_id'] != body['session_id']:
+        if ((body.get('session_id') and target['session_id'] != body['session_id'])
+                or (body.get('instance_key') and target['meeting_instance_key'] != body['instance_key'])):
             raise ApiError(409, 'stale_card', 'served session changed')
         try:
             result = self.store.create_subscription_request(
@@ -714,7 +718,7 @@ class AdvisorApi:
         try:
             result = self.store.decide_subscription(
                 request_no, owner, body.get('decision'),
-                now=self.clock())
+                now=self.clock(), operation_id=body.get('_bot_operation_id'))
             if result.get('expired'):
                 raise ApiError(409, 'invalid_state', 'approval deadline expired')
             return result
@@ -727,7 +731,7 @@ class AdvisorApi:
         caller = body.get('owner_open_id') or body.get('subscriber_open_id')
         try:
             return self.store.revoke_subscription(
-                request_no, caller, now=self.clock())
+                request_no, caller, now=self.clock(), operation_id=body.get('_bot_operation_id'))
         except StateError as exc:
             raise _state_error(exc) from None
         except StorageError:

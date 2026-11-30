@@ -20,7 +20,7 @@ class BotControlApi:
             action = body.get('action')
             allowed = {
                 'join': {'meeting_no', 'password', 'instance_key'},
-                'subscribe': {'meeting_no', 'session_id'}, 'end': {'session_id'},
+                'subscribe': {'meeting_no', 'session_id', 'instance_key'}, 'end': {'session_id'},
                 'approve': {'request_no'}, 'deny': {'request_no'},
                 'revoke': {'request_no'}, 'unsubscribe': {'request_no'},
             }
@@ -66,6 +66,13 @@ class BotControlApi:
                     raise ApiError(409, 'stale_card', 'operation expired before execution')
                 else:
                     result = self._perform(row)
+                if row['effect'] and row['action'] in ('subscribe','approve','deny','revoke','unsubscribe'):
+                    with self.api.store._lock:
+                        subscription = self.api.store.db.execute(
+                            'SELECT state FROM subscriptions WHERE request_no=?',
+                            (result.get('request_no'),)).fetchone()
+                    if subscription:
+                        result['state'] = subscription['state']
                 result.pop('recorder_command_args', None)
                 self.control.finish(operation_id, 'succeeded', {'result': result}, now=self.api.clock())
             except ApiError as exc:
@@ -86,15 +93,17 @@ class BotControlApi:
         if action == 'subscribe':
             return self.api.create_subscription({'subscriber_open_id': actor,
                 'meeting_no': args['meeting_no'], 'session_id': args.get('session_id'),
+                'instance_key':args.get('instance_key'),
                 '_bot_operation_id': op})
         if action == 'end':
             result = self.api.end_session(args['session_id'], {'owner_open_id': actor})
         elif action in ('approve', 'deny'):
             result = self.api.decide_subscription(args['request_no'],
-                {'owner_open_id': actor, 'decision': 'approve' if action == 'approve' else 'deny'})
+                {'owner_open_id': actor, 'decision': 'approve' if action == 'approve' else 'deny',
+                 '_bot_operation_id':op})
         else:
             field = 'owner_open_id' if action == 'revoke' else 'subscriber_open_id'
-            result = self.api.revoke_subscription(args['request_no'], {field: actor})
+            result = self.api.revoke_subscription(args['request_no'], {field: actor, '_bot_operation_id':op})
         with self.api.store.unit_of_work() as tx:
             record_effect(tx, op, result)
         return result

@@ -161,7 +161,7 @@ class SessionSupervisor:
                                         session_id, diagnostic)
                             return
                         if not executor.running and self.store.drain_ready(session_id):
-                            self.store.set_phase(session_id, 'ended', now=now)
+                            self.store.set_phase(session_id, 'ended', now=now, reason='drained')
                             LOG.info('session %s drained to ended', session_id)
                             return
                     else:
@@ -171,7 +171,7 @@ class SessionSupervisor:
                         if self._idle_expired(session_id, session):
                             self.store.set_phase(
                                 session_id, 'draining', now=now,
-                                drain_deadline_at=now + self.settings.drain_deadline_s)
+                                drain_deadline_at=now + self.settings.drain_deadline_s, reason='idle_timeout')
                             LOG.info('session %s idle -> draining (phase=%s)', session_id, phase)
                         elif phase == 'paused':
                             pass  # 不发起新任务；恢复由观测输入驱动（STATE_MACHINES §4）

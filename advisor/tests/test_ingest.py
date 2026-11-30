@@ -299,7 +299,10 @@ class ResumeTests(IngestBase):
         self.recv(ws)
         for seq in range(1, upto + 1):
             self.send(ws, frame(seq))
-        self.recv(ws)  # ack (every 2 frames)
+        # Wait for the final durable cursor before closing. Closing after the
+        # first batched ack could drop the tail under load (e.g. 600/700).
+        while json.loads(self.recv(ws))['sequence'] < upto:
+            pass
         self.close(ws)
         self.wait_source_released()
 

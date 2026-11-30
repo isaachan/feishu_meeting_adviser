@@ -88,7 +88,9 @@ class ControlPlane:
     def pending_operations(self, limit=10):
         with self.store._lock:
             return [dict(r) for r in self.store.db.execute(
-                "SELECT * FROM bot_operations WHERE state='pending' ORDER BY created_at LIMIT ?",
+                "SELECT * FROM bot_operations b WHERE state='pending' AND NOT EXISTS ("
+                "SELECT 1 FROM bot_operations p WHERE p.actor=b.actor AND p.state='pending' "
+                "AND p.rowid<b.rowid) ORDER BY created_at,rowid LIMIT ?",
                 (limit,))]
 
     def finish(self, operation_id, state, result, *, now):
@@ -114,8 +116,8 @@ class ControlPlane:
                                   "error='sender_lost' WHERE state='sending' AND sending_at<?",
                                   (now - 120,))
             return [dict(r) for r in tx.connection.execute(
-                "SELECT * FROM bot_notifications WHERE state='pending' ORDER BY created_at LIMIT ?",
-                (limit,))]
+                "SELECT * FROM bot_notifications WHERE state='pending' AND (sending_at IS NULL OR sending_at<=?) ORDER BY created_at LIMIT ?",
+                (now-5,limit,))]
 
     def delivery(self, identifier, state, *, now, error='', message_id=''):
         if state not in ('sending', 'sent', 'uncertain', 'pending'):

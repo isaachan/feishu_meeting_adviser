@@ -98,8 +98,8 @@ class ReliabilityTests(unittest.TestCase):
     def test_bot_restart_resumes_outbox_delivery(self):
         bed, bus = self.bed, self.bed.bus
         # stop the poller: replies accumulate as pending IM rows
-        bed.service.stop_polling()
         session_id, token, event = self.open_session('333000333', owner='ou_S')
+        bed.service.stop_polling()
         ws = bed.ingest_connect(session_id, token)
         bed.ingest_start(ws, session_id, token, event=event)
         for seq in range(1, 13):
@@ -123,9 +123,10 @@ class ReliabilityTests(unittest.TestCase):
         # bot restart: a fresh poller drains the backlog
         from bot.advisor_client import AdvisorClient
         from bot.service import BotService
+        from bot_model_fixture import ScenarioModel
         bus.dms.clear()
         bed.service = BotService(AdvisorClient(
-            f'http://127.0.0.1:{bed.ports["api"]}'), bus, poll_interval=0.1)
+            f'http://127.0.0.1:{bed.ports["api"]}'), bus, poll_interval=0.1, model=ScenarioModel())
         bed.service.start_polling()
         deadline = time.monotonic() + 20
         while time.monotonic() < deadline:
