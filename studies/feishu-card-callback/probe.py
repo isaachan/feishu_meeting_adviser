@@ -178,6 +178,7 @@ def main(argv=None) -> int:
         'python': sys.version.split()[0],
         'lark_oapi': version,
         'sdk_card_branch': sdk_card_branch(),
+        'app_id': app_id,
         'nonce': args.nonce,
         'mode': mode,
     })
