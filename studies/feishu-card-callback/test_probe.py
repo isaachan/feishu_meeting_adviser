@@ -33,25 +33,27 @@ class CardTests(unittest.TestCase):
 
 
 class MeetingsCardTests(unittest.TestCase):
-    def test_one_join_button_per_meeting(self):
+    def test_schema_2_card_with_one_join_button_per_meeting(self):
         card = build_meetings_card(DEMO_MEETINGS, 'abc123')
+        self.assertEqual(card['schema'], '2.0')
         buttons = []
-        for element in card['elements']:
+        for element in card['body']['elements']:
             if element['tag'] != 'column_set':
                 continue
-            action = element['columns'][1]['elements'][0]
-            buttons.append(action['actions'][0])
+            button = element['columns'][1]['elements'][0]
+            buttons.append(button)
         self.assertEqual(len(buttons), len(DEMO_MEETINGS))
-        self.assertEqual([button['value']['meeting_no'] for button in buttons],
+        values = [button['behaviors'][0]['value'] for button in buttons]
+        self.assertEqual([value['meeting_no'] for value in values],
                          [meeting['meeting_no'] for meeting in DEMO_MEETINGS])
-        self.assertTrue(all(button['value']['action'] == 'join'
-                            for button in buttons))
-        self.assertTrue(all(button['value']['nonce'] == 'abc123'
+        self.assertTrue(all(value['action'] == 'join' for value in values))
+        self.assertTrue(all(value['nonce'] == 'abc123' for value in values))
+        self.assertTrue(all(button['behaviors'][0]['type'] == 'callback'
                             for button in buttons))
 
     def test_rows_are_separated_by_hr(self):
         card = build_meetings_card(DEMO_MEETINGS, 'abc123')
-        tags = [element['tag'] for element in card['elements']]
+        tags = [element['tag'] for element in card['body']['elements']]
         self.assertEqual(tags.count('column_set'), len(DEMO_MEETINGS))
         self.assertEqual(tags.count('hr'), len(DEMO_MEETINGS) - 1)
 

@@ -73,14 +73,13 @@ DEMO_MEETINGS = [
 
 
 def build_meetings_card(meetings, nonce: str) -> dict:
-    """Meeting list card: one row per meeting with a trailing 入会 button."""
+    """Meeting list card (schema 2.0): one row per meeting with a trailing button."""
     elements = [{
-        'tag': 'div',
-        'text': {'tag': 'lark_md',
-                 'content': '以下为探针演示数据；点击任意「入会」按钮。'},
+        'tag': 'markdown',
+        'content': '以下为探针演示数据；点击任意「入会」按钮。',
     }]
-    for meeting in meetings:
-        if elements[-1].get('tag') != 'div' or len(elements) > 1:
+    for index, meeting in enumerate(meetings):
+        if index:
             elements.append({'tag': 'hr'})
         flags = []
         if meeting.get('in_progress'):
@@ -98,21 +97,18 @@ def build_meetings_card(meetings, nonce: str) -> dict:
                     'width': 'weighted',
                     'weight': 1,
                     'vertical_align': 'center',
-                    'elements': [{
-                        'tag': 'div',
-                        'text': {'tag': 'lark_md', 'content': content},
-                    }],
+                    'elements': [{'tag': 'markdown', 'content': content}],
                 },
                 {
                     'tag': 'column',
                     'width': 'auto',
                     'vertical_align': 'center',
                     'elements': [{
-                        'tag': 'action',
-                        'actions': [{
-                            'tag': 'button',
-                            'text': {'tag': 'plain_text', 'content': '入会'},
-                            'type': 'primary',
+                        'tag': 'button',
+                        'text': {'tag': 'plain_text', 'content': '入会'},
+                        'type': 'primary',
+                        'behaviors': [{
+                            'type': 'callback',
                             'value': {
                                 'action': 'join',
                                 'meeting_no': meeting['meeting_no'],
@@ -124,16 +120,17 @@ def build_meetings_card(meetings, nonce: str) -> dict:
             ],
         })
     elements.append({
-        'tag': 'note',
-        'elements': [{'tag': 'plain_text', 'content': f'probe nonce: {nonce}'}],
+        'tag': 'markdown',
+        'content': f'probe nonce: {nonce}',
     })
     return {
+        'schema': '2.0',
         'config': {'wide_screen_mode': True},
         'header': {
             'title': {'tag': 'plain_text', 'content': '近期会议（探针）'},
             'template': 'blue',
         },
-        'elements': elements,
+        'body': {'elements': elements},
     }
 
 
