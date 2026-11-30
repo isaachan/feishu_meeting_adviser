@@ -80,10 +80,9 @@ class StudioApp:
             raise WebError(400, 'bad_paced_seconds', str(exc)) from None
         transcript = self._transcript(payload)
         try:
-            self.runner.start(transcript, mode, paced_seconds)
+            return self.runner.start(transcript, mode, paced_seconds)
         except TranscriptError as exc:
             raise WebError(400, 'bad_transcript', str(exc)) from None
-        return self.runner.snapshot()
 
     def _transcript(self, payload: dict) -> Transcript:
         scene = payload.get('scene')

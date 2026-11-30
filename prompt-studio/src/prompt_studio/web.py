@@ -44,7 +44,7 @@ class Runner:
             return self._run_id
 
     def start(self, transcript: Transcript, mode: str,
-              paced_seconds: float = DEFAULT_PACED_SECONDS) -> str:
+              paced_seconds: float = DEFAULT_PACED_SECONDS) -> dict:
         with self._lock:
             if self._state in ACTIVE:
                 raise WebError(409, 'run_active', '已有重放正在运行')
@@ -59,20 +59,24 @@ class Runner:
             self._error = None
             self._thread = threading.Thread(
                 target=self._worker, name='prompt-studio-run', daemon=True)
+            snapshot = self._snapshot_locked()
             self._thread.start()
-            return run.run_id
+            return snapshot
 
     def snapshot(self) -> dict:
         with self._lock:
-            return {
-                'state': self._state,
-                'mode': self._mode,
-                'paced_seconds': self._paced_seconds,
-                'run_id': self._run_id,
-                'session_id': self._session_id,
-                'result': self._result,
-                'error': self._error,
-            }
+            return self._snapshot_locked()
+
+    def _snapshot_locked(self) -> dict:
+        return {
+            'state': self._state,
+            'mode': self._mode,
+            'paced_seconds': self._paced_seconds,
+            'run_id': self._run_id,
+            'session_id': self._session_id,
+            'result': self._result,
+            'error': self._error,
+        }
 
     def stop(self, timeout: float = 5.0):
         with self._lock:

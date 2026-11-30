@@ -81,6 +81,9 @@ class WebIntegrationTests(unittest.TestCase):
         port = cls.server.server_address[1]
         cls.base = f'http://127.0.0.1:{port}'
 
+    def tearDown(self):
+        self.app.runner.stop()
+
     def call(self, method: str, path: str, payload=None,
              content_type: str = 'application/json'):
         data = None
