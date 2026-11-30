@@ -76,6 +76,29 @@ export BOT_APP_SECRET='测试应用 secret'
 .venv-local/bin/python studies/feishu-card-callback/probe.py --chat-id oc_xxx
 ```
 
+### 3. 多会议列表 + 每行「入会」按钮
+
+```bash
+.venv-local/bin/python studies/feishu-card-callback/probe.py \
+  --wait-message --demo-meetings --clicks 3
+```
+
+`--demo-meetings` 发送 3 条演示会议，每行右侧一个「入会」按钮。按钮 `value` 为
+`{"action":"join","meeting_no":"...","nonce":"..."}`；点击后终端打印带
+`action=join` 和 `meeting_no` 的 `card_action`，并给点击者回一条 DM。
+`--clicks` 控制点击几次后自动结束，`0` 表示一直等到 `--timeout`。
+
+可选：点击后真实调用 advisor（默认用点击者的 `open_id` 作为 owner）：
+
+```bash
+.venv-local/bin/python studies/feishu-card-callback/probe.py \
+  --wait-message --demo-meetings --clicks 3 \
+  --advisor-url http://127.0.0.1:8380 --owner-open-id ou_xxx
+```
+
+不加 `--advisor-url` 时只验证卡片布局和回调路由，不产生 advisor 副作用。正式实现时，
+把 `DEMO_MEETINGS` 换成 advisor `GET /meetings` 的返回即可，卡片结构和按钮回调不变。
+
 只看卡片 JSON、不发消息：
 
 ```bash

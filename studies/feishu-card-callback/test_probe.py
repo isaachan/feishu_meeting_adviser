@@ -1,7 +1,15 @@
 import json
 import unittest
 
-from probe import build_card, masked_payload, resolve_mode, sanitize, verdict
+from probe import (
+    DEMO_MEETINGS,
+    build_card,
+    build_meetings_card,
+    masked_payload,
+    resolve_mode,
+    sanitize,
+    verdict,
+)
 
 
 class CardTests(unittest.TestCase):
@@ -19,6 +27,30 @@ class CardTests(unittest.TestCase):
     def test_card_nonce_is_rendered_for_humans(self):
         card = build_card('abc123')
         self.assertIn('abc123', json.dumps(card, ensure_ascii=False))
+
+
+class MeetingsCardTests(unittest.TestCase):
+    def test_one_join_button_per_meeting(self):
+        card = build_meetings_card(DEMO_MEETINGS, 'abc123')
+        buttons = []
+        for element in card['elements']:
+            if element['tag'] != 'column_set':
+                continue
+            action = element['columns'][1]['elements'][0]
+            buttons.append(action['actions'][0])
+        self.assertEqual(len(buttons), len(DEMO_MEETINGS))
+        self.assertEqual([button['value']['meeting_no'] for button in buttons],
+                         [meeting['meeting_no'] for meeting in DEMO_MEETINGS])
+        self.assertTrue(all(button['value']['action'] == 'join'
+                            for button in buttons))
+        self.assertTrue(all(button['value']['nonce'] == 'abc123'
+                            for button in buttons))
+
+    def test_rows_are_separated_by_hr(self):
+        card = build_meetings_card(DEMO_MEETINGS, 'abc123')
+        tags = [element['tag'] for element in card['elements']]
+        self.assertEqual(tags.count('column_set'), len(DEMO_MEETINGS))
+        self.assertEqual(tags.count('hr'), len(DEMO_MEETINGS) - 1)
 
 
 class SanitizeTests(unittest.TestCase):

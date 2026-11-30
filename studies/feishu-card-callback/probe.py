@@ -59,6 +59,84 @@ def build_card(nonce: str) -> dict:
     }
 
 
+DEMO_MEETINGS = [
+    {'meeting_no': '123456789', 'title': '周会',
+     'time': '11-30 14:00-15:00', 'in_progress': True,
+     'is_organizer': True},
+    {'meeting_no': '987654321', 'title': '产品评审',
+     'time': '12-01 10:00-11:00', 'in_progress': False,
+     'is_organizer': True},
+    {'meeting_no': '555666777', 'title': '跨团队同步',
+     'time': '12-01 16:30-17:00', 'in_progress': False,
+     'is_organizer': False},
+]
+
+
+def build_meetings_card(meetings, nonce: str) -> dict:
+    """Meeting list card: one row per meeting with a trailing 入会 button."""
+    elements = [{
+        'tag': 'div',
+        'text': {'tag': 'lark_md',
+                 'content': '以下为探针演示数据；点击任意「入会」按钮。'},
+    }]
+    for meeting in meetings:
+        if elements[-1].get('tag') != 'div' or len(elements) > 1:
+            elements.append({'tag': 'hr'})
+        flags = []
+        if meeting.get('in_progress'):
+            flags.append('进行中')
+        flags.append('你是组织者' if meeting.get('is_organizer') else '非组织者')
+        content = (f'**{meeting["title"]}**\n'
+                   f'会议号 {meeting["meeting_no"]} · {meeting["time"]}'
+                   f' · {" · ".join(flags)}')
+        elements.append({
+            'tag': 'column_set',
+            'flex_mode': 'none',
+            'columns': [
+                {
+                    'tag': 'column',
+                    'width': 'weighted',
+                    'weight': 1,
+                    'vertical_align': 'center',
+                    'elements': [{
+                        'tag': 'div',
+                        'text': {'tag': 'lark_md', 'content': content},
+                    }],
+                },
+                {
+                    'tag': 'column',
+                    'width': 'auto',
+                    'vertical_align': 'center',
+                    'elements': [{
+                        'tag': 'action',
+                        'actions': [{
+                            'tag': 'button',
+                            'text': {'tag': 'plain_text', 'content': '入会'},
+                            'type': 'primary',
+                            'value': {
+                                'action': 'join',
+                                'meeting_no': meeting['meeting_no'],
+                                'nonce': nonce,
+                            },
+                        }],
+                    }],
+                },
+            ],
+        })
+    elements.append({
+        'tag': 'note',
+        'elements': [{'tag': 'plain_text', 'content': f'probe nonce: {nonce}'}],
+    })
+    return {
+        'config': {'wide_screen_mode': True},
+        'header': {
+            'title': {'tag': 'plain_text', 'content': '近期会议（探针）'},
+            'template': 'blue',
+        },
+        'elements': elements,
+    }
+
+
 def sanitize(value):
     """Mask credential-ish keys before printing a callback payload."""
     if isinstance(value, dict):
@@ -131,6 +209,15 @@ def main(argv=None) -> int:
     target.add_argument('--chat-id', help='接收测试卡片的群 chat_id')
     parser.add_argument('--wait-message', action='store_true',
                         help='不指定 open_id；给 bot 发一条私聊后自动回卡片')
+    parser.add_argument('--demo-meetings', action='store_true',
+                        help='发送多会议列表卡片，每行一个「入会」按钮')
+    parser.add_argument('--clicks', type=int, default=1,
+                        help='点击多少次后自动结束（默认 1；0 表示一直等到超时）')
+    parser.add_argument('--advisor-url', default='',
+                        help='点击「入会」后调用的 advisor 地址，如 '
+                             'http://127.0.0.1:8380；不填则只记录不调用')
+    parser.add_argument('--owner-open-id', default='',
+                        help='调 advisor 时使用的 owner open_id；默认用点击者')
     parser.add_argument('--nonce', default=uuid.uuid4().hex[:8],
                         help='本次验证的随机标记，用于识别回调来源')
     parser.add_argument('--timeout', type=float, default=300,
@@ -144,7 +231,10 @@ def main(argv=None) -> int:
     except ValueError as exc:
         parser.error(str(exc))
 
-    card = build_card(args.nonce)
+    meetings = DEMO_MEETINGS if args.demo_meetings else []
+    card_kind = 'meetings' if meetings else 'single'
+    card = (build_meetings_card(meetings, args.nonce) if meetings
+            else build_card(args.nonce))
     if args.dry_run:
         print(json.dumps(card, ensure_ascii=False, indent=2))
         return 0
@@ -181,6 +271,8 @@ def main(argv=None) -> int:
         'app_id': app_id,
         'nonce': args.nonce,
         'mode': mode,
+        'card_kind': card_kind,
+        'advisor_url': args.advisor_url or None,
     })
 
     state = {
@@ -188,6 +280,8 @@ def main(argv=None) -> int:
         'callback': False,
         'nonce_match': False,
         'card_sent': False,
+        'clicks': 0,
+        'joined': [],
         'done': threading.Event(),
     }
     send_lock = threading.Lock()
@@ -215,27 +309,45 @@ def main(argv=None) -> int:
 
     def on_card(data):
         raw = json.loads(lark.JSON.marshal(data))
+        header = raw.get('header') or {}
         event = raw.get('event') or {}
         action = event.get('action') or {}
         value = action.get('value') or {}
         operator = event.get('operator') or {}
         context = event.get('context') or {}
         matched = isinstance(value, dict) and value.get('nonce') == args.nonce
+        kind = value.get('action') if isinstance(value, dict) else None
+        meeting_no = value.get('meeting_no') if isinstance(value, dict) else None
         state['callback'] = True
         state['nonce_match'] = matched
         emit({
             'phase': 'card_action',
             'nonce_match': matched,
+            'action': kind or 'probe',
+            'meeting_no': meeting_no,
             'operator_open_id': operator.get('open_id'),
             'action_tag': action.get('tag'),
             'action_value': sanitize(value),
             'open_message_id': context.get('open_message_id'),
+            'event_id': header.get('event_id'),
             'event': sanitize(raw),
         })
+        toast = '回调已收到'
         if matched:
-            state['done'].set()
+            state['clicks'] += 1
+            if kind == 'join' and meeting_no:
+                state['joined'].append(meeting_no)
+                toast = f'正在入会 {meeting_no}…'
+                threading.Thread(
+                    target=handle_join,
+                    args=(operator.get('open_id'), meeting_no,
+                          header.get('event_id') or ''),
+                    name='probe-join', daemon=True).start()
+            if args.clicks == 0 or state['clicks'] >= args.clicks:
+                state['done'].set()
         return P2CardActionTriggerResponse({
-            'toast': {'type': 'success', 'content': '回调已收到'},
+            'toast': {'type': 'info' if kind == 'join' else 'success',
+                      'content': toast},
         })
 
     client = (lark.Client.builder().app_id(app_id)
@@ -265,6 +377,76 @@ def main(argv=None) -> int:
         if not response.success():
             raise RuntimeError(f'code={response.code} msg={response.msg}')
         return response.data.message_id
+
+    def send_text(open_id: str, text: str) -> None:
+        body = (lark.im.v1.CreateMessageRequestBody.builder()
+                .receive_id(open_id).msg_type('text')
+                .content(json.dumps({'text': text}, ensure_ascii=False)).build())
+        request = (lark.im.v1.CreateMessageRequest.builder()
+                   .receive_id_type('open_id')
+                   .request_body(body).build())
+        response = client.im.v1.message.create(request)
+        if not response.success():
+            emit({'phase': 'dm_error', 'code': response.code,
+                  'msg': response.msg})
+            return
+        emit({'phase': 'dm_sent', 'message_id': response.data.message_id,
+              'text': text})
+
+    def call_advisor(owner: str, meeting_no: str, event_id: str) -> dict:
+        from urllib import error, request
+        payload = json.dumps({
+            'owner_open_id': owner,
+            'meeting_ref': {'no': meeting_no, 'password': ''},
+            'mic_enabled': False,
+        }, ensure_ascii=False).encode()
+        key = uuid.uuid5(uuid.NAMESPACE_URL, f'{event_id}:create-session')
+        req = request.Request(
+            f'{args.advisor_url.rstrip("/")}/sessions', data=payload,
+            method='POST',
+            headers={'Content-Type': 'application/json',
+                     'X-Idempotency-Key': str(key)})
+        opener = request.build_opener(request.ProxyHandler({})).open
+        try:
+            with opener(req, timeout=45) as response:
+                raw = response.read()
+            return json.loads(raw) if raw else {}
+        except error.HTTPError as exc:
+            details = {}
+            try:
+                details = json.loads(exc.read() or b'{}')
+            except ValueError:
+                pass
+            code = (details.get('error') or {}).get('code', 'http_error')
+            raise RuntimeError(f'HTTP {exc.code} {code}') from None
+        except (error.URLError, OSError, ValueError) as exc:
+            raise RuntimeError(
+                f'advisor unreachable: {exc.__class__.__name__}') from exc
+
+    def handle_join(open_id, meeting_no, event_id):
+        if not open_id:
+            emit({'phase': 'join_error', 'meeting_no': meeting_no,
+                  'error': 'callback without operator open_id'})
+            return
+        if not args.advisor_url:
+            send_text(open_id,
+                      f'（探针）已收到「入会」：会议号 {meeting_no}。'
+                      '未调用 advisor；加 --advisor-url 可实调。')
+            return
+        owner = args.owner_open_id or open_id
+        emit({'phase': 'advisor_call', 'owner_open_id': owner,
+              'meeting_no': meeting_no})
+        try:
+            result = call_advisor(owner, meeting_no, event_id)
+        except RuntimeError as exc:
+            emit({'phase': 'advisor_error', 'meeting_no': meeting_no,
+                  'error': str(exc)})
+            send_text(open_id, f'advisor 调用失败：{exc}')
+            return
+        title = result.get('title') or meeting_no
+        emit({'phase': 'advisor_result', 'meeting_no': meeting_no,
+              'result': sanitize(result)})
+        send_text(open_id, f'已入会「{title}」（会议号 {meeting_no}）。')
 
     def on_message(data):
         raw = json.loads(lark.JSON.marshal(data))
@@ -347,6 +529,7 @@ def main(argv=None) -> int:
                    callback=state['callback'],
                    nonce_match=state['nonce_match'])
     emit({'phase': 'verdict', 'ok': state['callback'] and state['nonce_match'],
+          'clicks': state['clicks'], 'joined': state['joined'],
           'text': text})
     note(text)
     return 0 if state['callback'] and state['nonce_match'] else 1
