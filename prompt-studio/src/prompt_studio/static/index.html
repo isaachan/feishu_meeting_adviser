@@ -139,8 +139,12 @@ function showError(error) {
   banner.style.display = error ? 'block' : 'none';
 }
 
+function apiUrl(path) {
+  return new URL(path.replace(/^\/+/, ''), document.baseURI);
+}
+
 async function api(path, options) {
-  const response = await fetch(path, options);
+  const response = await fetch(apiUrl(path), options);
   let data = null;
   try { data = await response.json(); } catch (_) { data = null; }
   if (!response.ok) {
