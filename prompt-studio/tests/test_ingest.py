@@ -2,6 +2,7 @@ import json
 import socket
 import struct
 import threading
+import time
 import unittest
 
 from websockets.sync.server import serve
@@ -11,9 +12,10 @@ from prompt_studio.ingest import IngestError, IngestSession
 
 
 class FakeIngestServer:
-    def __init__(self, greeting=None):
+    def __init__(self, greeting=None, burst_acks=0):
         self.greeting = greeting or {'type': 'started', 'stream_id': 'x',
                                      'acked_sequence': 0}
+        self.burst_acks = burst_acks
         self.start_message = None
         self.frames = 0
         self.end_sequence = None
@@ -32,6 +34,8 @@ class FakeIngestServer:
         if self.greeting.get('type') != 'started':
             ws.close()
             return
+        for index in range(self.burst_acks):
+            ws.send(json.dumps({'type': 'ack', 'sequence': index + 1}))
         for raw in ws:
             if isinstance(raw, bytes):
                 self.frames += 1
@@ -57,8 +61,8 @@ class FakeIngestServer:
 
 
 class IngestTests(unittest.TestCase):
-    def fake(self, greeting=None):
-        server = FakeIngestServer(greeting)
+    def fake(self, greeting=None, burst_acks=0):
+        server = FakeIngestServer(greeting, burst_acks=burst_acks)
         self.addCleanup(server.stop)
         return server
 
@@ -101,6 +105,27 @@ class IngestTests(unittest.TestCase):
         session.send_turn()
         session.abort()
         self.assertIsNone(fake.end_sequence)
+
+    def test_poll_is_non_blocking_when_idle(self):
+        fake = self.fake()
+        session = IngestSession(self.recorder(fake))
+        session.start()
+        started = time.monotonic()
+        self.assertEqual(session.poll(), 0)
+        self.assertLess(time.monotonic() - started, 1.0)
+
+    def test_poll_drains_ack_backlog(self):
+        fake = self.fake(burst_acks=50)
+        session = IngestSession(self.recorder(fake))
+        session.start()
+        drained = 0
+        deadline = time.monotonic() + 5
+        while drained < 50 and time.monotonic() < deadline:
+            drained += session.poll()
+            time.sleep(0.01)
+        self.assertEqual(drained, 50)
+        session.send_turn()
+        self.assertEqual(session.end()['acked_sequence'], 1)
 
 
 if __name__ == '__main__':

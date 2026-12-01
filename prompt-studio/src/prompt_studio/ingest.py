@@ -89,12 +89,39 @@ class IngestSession:
             except Exception:
                 pass
 
+    def poll(self) -> int:
+        """Drain already-received server messages without blocking.
+
+        The advisor acks frames while a replay is pacing and waiting for
+        captions. websockets' sync client buffers those messages in a bounded
+        queue; if nothing consumes them the receive thread pauses on flow
+        control, pongs stop being processed, and keepalive eventually fails
+        with 1011. Call this from wait loops to keep the queue moving.
+        """
+        if self._ws is None or self._ended:
+            return 0
+        from websockets.exceptions import ConnectionClosed
+        drained = 0
+        while True:
+            try:
+                raw = self._ws.recv(timeout=0)
+            except TimeoutError:
+                return drained
+            except ConnectionClosed as exc:
+                raise IngestError(f'ingest connection closed: {exc}') from None
+            self._decode(raw)
+            drained += 1
+
     def _recv(self, timeout: float) -> dict:
         assert self._ws is not None
         try:
             raw = self._ws.recv(timeout=timeout)
         except TimeoutError:
             raise IngestError('ingest response timeout') from None
+        return self._decode(raw)
+
+    @staticmethod
+    def _decode(raw) -> dict:
         try:
             message = json.loads(raw)
         except (ValueError, UnicodeDecodeError):

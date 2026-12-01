@@ -242,6 +242,7 @@ class ReplayRun:
         deadline = time.monotonic() + seconds
         while True:
             self._ensure_alive()
+            self._pump_ingest()
             self._keepalive()
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -265,6 +266,7 @@ class ReplayRun:
                              if record.get('type') == 'human')
             if all(counts[text] >= count for text, count in expected.items()):
                 return
+            self._pump_ingest()
             self._keepalive()
             time.sleep(self.options.poll_s)
         raise ReplayTimeout(
@@ -303,6 +305,7 @@ class ReplayRun:
                 raise ReplayTimeout(
                     f'decision not settled: {state}; log={self.advisor_log}\n'
                     f'{self._tail()}')
+            self._pump_ingest()
             self._keepalive()
             time.sleep(self.options.poll_s)
 
@@ -311,6 +314,14 @@ class ReplayRun:
             snapshot = job.snapshot
             if isinstance(snapshot, dict) and isinstance(snapshot.get('captions'), list):
                 self._snapshots.setdefault(job.job_id, snapshot)
+
+    def _pump_ingest(self):
+        if self.ingest is None or self._ingest_ended:
+            return
+        try:
+            self.ingest.poll()
+        except IngestError as exc:
+            raise ReplayError(f'ingest connection lost: {exc}') from None
 
     def _keepalive(self):
         if self.ingest is None or self._ingest_ended:
