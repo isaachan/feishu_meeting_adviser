@@ -31,8 +31,8 @@ def main() -> None:
                        help='auth node internal URL (default http://127.0.0.1:8381)')
     serve.add_argument('--public-prefix', default='',
                        help='public path prefix (prod behind nginx: /admin)')
-    serve.add_argument('--session-ttl-s', type=float, default=28800,
-                       help='admin session lifetime seconds (default 28800)')
+    serve.add_argument('--session-ttl-s', type=float, default=172800,
+                       help='admin session lifetime seconds (default 172800)')
     serve.add_argument('--host', default='127.0.0.1',
                        help='bind address (default 127.0.0.1)')
     serve.add_argument('--port', type=int, default=8390)

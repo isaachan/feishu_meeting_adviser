@@ -98,7 +98,7 @@ cp scripts/prod.env.example scripts/prod.env
 chmod 600 scripts/prod.env
 ```
 
-`scripts/prod.env` 是 shell 格式，仅保存可信的配置内容，不提交 Git。按需设置 `JIRA_URL`、`OPENCODE_MODEL`、`OPENCODE_AUTH`、`OPENCODE_PROVIDER_CONFIG`、`SKILLS_DIR`；更换 LLM 模型的完整步骤、验证与回滚见 [PROD_MODEL_SWITCH](PROD_MODEL_SWITCH.md)。将已有 `prod.env` 的 `PUBLIC_BASE_URL`、`INGEST_URL` 改为域名值（参见 `prod.env.example`）；admin-site 固定监听 localhost，旧的 `ADMIN_HOST` 可删除；新增必填 `ADMIN_USERS`（运维台登录白名单，逗号分隔飞书 `user_id`），会话保存在 admin-site 内存中，进程重启后需重新登录。默认真实模型 `REMOTE_BACKEND=opencode`；如需先验收假模型，可暂设 `fake`。GUI 的服务器地址填写 `http://meeting-advisor.nioint.com`。
+`scripts/prod.env` 是 shell 格式，仅保存可信的配置内容，不提交 Git。按需设置 `JIRA_URL`、`OPENCODE_MODEL`、`OPENCODE_AUTH`、`OPENCODE_PROVIDER_CONFIG`、`SKILLS_DIR`；更换 LLM 模型的完整步骤、验证与回滚见 [PROD_MODEL_SWITCH](PROD_MODEL_SWITCH.md)。将已有 `prod.env` 的 `PUBLIC_BASE_URL`、`INGEST_URL` 改为域名值（参见 `prod.env.example`）；admin-site 固定监听 localhost，旧的 `ADMIN_HOST` 可删除；新增必填 `ADMIN_USERS`（运维台登录白名单，逗号分隔飞书 `user_id`），会话保存在 admin-site 内存中，绝对有效期默认 48 小时（可用 `--session-ttl-s` 覆盖），进程重启后需重新登录。默认真实模型 `REMOTE_BACKEND=opencode`；如需先验收假模型，可暂设 `fake`。GUI 的服务器地址填写 `http://meeting-advisor.nioint.com`。
 
 ### 7.2 部署、停止与升级
 

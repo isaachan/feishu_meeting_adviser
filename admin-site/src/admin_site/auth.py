@@ -75,7 +75,7 @@ class AuthClient:
 class AdminSessions:
     """Opaque session tokens; absolute TTL, lost on process restart."""
 
-    def __init__(self, ttl_s=28800, *, clock=time.time):
+    def __init__(self, ttl_s=172800, *, clock=time.time):
         self.ttl_s = ttl_s
         self.clock = clock
         self._lock = threading.Lock()

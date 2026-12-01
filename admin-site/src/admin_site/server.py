@@ -39,7 +39,7 @@ LOGGED_OUT_PAGE = ('<!doctype html><meta charset="utf-8"><title>已退出</title
 
 
 def build_server(advisor: AdvisorAdminClient, logs_dir, *, admin_users, auth_client=None,
-                 public_prefix='', session_ttl_s=28800, clock=time.time,
+                 public_prefix='', session_ttl_s=172800, clock=time.time,
                  host='127.0.0.1', port=8390,
                  static_dir: Path | None = None, bootstrap_bytes=65536, poll_s=0.5,
                  log_bundles=None):
