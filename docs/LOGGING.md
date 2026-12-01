@@ -123,7 +123,14 @@ scripts/logs-up.sh                         # 幂等：装 unit/logrotate、起�
 | 容量 | OpenObserve「Streams」页看 `app_logs` 压缩后大小；按 10 路并发估算 60 天约 5–10 GB |
 | 备份 | 不要求（非业务数据；现有备份范围不变） |
 | 监控 | 两单元 `Restart=on-failure`；可选告警见 TODO T21 |
-| 凭据 | Vector 与 admin-site 都复用 `prod.env` 的 root 账号；端点仅 127.0.0.1。独立 ingestion token / TLS 列在 T21 |
+| 凭据 | 见下方「账号」；端点仅 127.0.0.1。独立 ingestion token / TLS 列在 T21 |
+
+账号（OpenObserve v1.2.0 开源版实测）：
+
+- `OPENOBSERVE_ROOT_EMAIL/PASSWORD` 有三个用途：① OpenObserve **首次启动**时创建 root 用户（即 `/logs/` 的网页登录）；② Vector 写入日志的 Basic_auth（渲染进 `vector.toml`）；③ admin-site 下载日志包时的查询凭据。
+- ①只在首次启动生效：之后改 `prod.env` 里的密码，**OpenObserve 里存的密码不会变**，而 ②③ 会立刻用新值 → 全部 401。轮换 root 密码的正确顺序：先在网页 IAM → Users 里改（或 `PUT /api/default/users/<email>`，body `{"change_password":true,"old_password":"旧","new_password":"新"}`），再把 `prod.env` 改成同一个值，然后 `scripts/logs-up.sh`（重渲染并重启 Vector）和 `sudo systemctl restart meeting-advisor@admin-site`。
+- 多人使用：用 root 登录网页 → IAM → Users → 添加用户，角色选 `admin`。开源版只能建 `admin`（`user/editor/viewer` 是企业版 RBAC），`admin` 能看、查、建仪表盘/告警、甚至删流，**不能**增删用户或改别人密码（仅 root 能）。邮箱只是登录名，不需要真实可达、不发验证邮件；删除用户同样在 IAM → Users。脚本化：`POST /api/default/users`，body `{"email":"…","password":"…","role":"admin"}`（Basic auth 用 root）。
+- 建议分工：root 当机器账号 + 管理员登录（放进 `prod.env`，知悉范围最小）；其他人各建一个 `admin` 账号。运维台「下载日志」不走 OpenObserve 登录，仍是飞书 OAuth + `ADMIN_USERS`。
 
 故障模式：
 
