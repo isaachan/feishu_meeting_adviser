@@ -146,3 +146,4 @@ scripts/prod-down.sh --drain --timeout 600
 - 二进制务必选 musl 构建（OpenObserve 的 glibc 构建要求 glibc ≥ 2.39）；Mac 工作机的 `data/prod/dist/` 已放好 Vector 0.63.0 + OpenObserve v1.2.0 及 SHA256，`scripts/logs-rehearsal.sh` 可先在本机 Docker 里预演整条链路。
 - 首次上线顺序：① scp 二进制、补 `prod.env`、`scripts/logs-up.sh`（现有纯文本日志立即可检索，应用不用重启）；② 按 §7.2 发布应用（JSON 日志、`/logs/` 反代、运维台「下载日志」按钮）。
 - 运维台新增「下载日志」：按会话打包全部服务日志 + transcript/timings + 时间窗内 warning/error 上下文（`?window=1` 带全部上下文）。
+- `/logs/` 页面的使用方法见 [OpenObserve 使用手册](OPENOBSERVE_GUIDE.md)。

@@ -153,7 +153,7 @@ scripts/logs-up.sh                         # 幂等：装 unit/logrotate、起�
 
 ## 6. 查询
 
-OpenObserve Logs 页选流 `app_logs`（SQL 模式）：
+页面操作（选流、时间范围、点字段筛、详情、分享、导出）见 [OpenObserve 使用手册](OPENOBSERVE_GUIDE.md)；下面只是查询语句。OpenObserve Logs 页选流 `app_logs`（SQL 模式）：
 
 ```sql
 -- 某会话全链路时间线
