@@ -937,7 +937,9 @@ def build_api_server(api: AdvisorApi, host='127.0.0.1', port=8380):
                 quiet = (self.command == 'GET'
                          and (path == '/healthz' or path == '/outbox/pending'
                               or path == '/gui/login/poll' or path == '/gui/sessions'
-                              or path == '/admin/sessions'))
+                              or path == '/admin/sessions'
+                              or path == '/bot/operations/pending'
+                              or path == '/bot/notifications/pending'))
                 if not quiet:
                     LOG.info('api %s %s -> %s', self.command, path, status)
                 self._reply(status, payload)

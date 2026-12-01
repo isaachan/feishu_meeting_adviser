@@ -1,6 +1,7 @@
 """Plan-1.4 acceptance (API surface): CONTRACT_ADVISOR_API over HTTP with
 injected auth/calendar stubs."""
 import json
+import logging
 import threading
 import time
 import unittest
@@ -788,6 +789,36 @@ class MeetingsApiTests(ApiBase):
             self.assertEqual(exc.code, 409)
             payload = json.loads(exc.read())
             self.assertEqual(payload['error']['code'], 'authorization_required')
+
+
+class ApiAccessLogTests(ApiBase):
+    def _capture_api_access(self):
+        records = []
+
+        class Capture(logging.Handler):
+            def emit(self, record):
+                records.append(record)
+
+        handler = Capture()
+        logger = logging.getLogger('advisor.api')
+        old_level = logger.level
+        logger.setLevel(logging.INFO)
+        logger.addHandler(handler)
+        self.addCleanup(logger.removeHandler, handler)
+        self.addCleanup(logger.setLevel, old_level)
+        return records
+
+    def test_bot_polling_endpoints_do_not_log_access(self):
+        records = self._capture_api_access()
+        self.get('/bot/operations/pending')
+        self.get('/bot/notifications/pending')
+        self.assertEqual([r.getMessage() for r in records], [])
+
+    def test_non_quiet_endpoint_still_logs_access(self):
+        records = self._capture_api_access()
+        self.get('/meetings?owner_open_id=ou_A')
+        self.assertIn('api GET /meetings -> 200',
+                      [r.getMessage() for r in records])
 
 
 class OutboxApiTests(ApiBase):
