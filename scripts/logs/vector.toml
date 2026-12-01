@@ -1,0 +1,51 @@
+# Vector config of the meeting-advisor log platform.
+# ${VAR} references are resolved by Vector from the environment that
+# scripts/logs-run.sh exports; nothing here is templated on disk.
+
+data_dir = "${VECTOR_DATA_DIR}"
+
+[api]
+enabled = true
+address = "127.0.0.1:8686"
+
+[sources.app_logs]
+type = "file"
+include = ["${LOGS_DIR}/*.log"]
+max_line_bytes = 1048576
+host_key = ""
+
+# Service logs are JSON lines (docs/LOGGING.md); anything else (interpreter or
+# native-library output) is shipped as-is with the service derived from the file.
+[transforms.parse]
+type = "remap"
+inputs = ["app_logs"]
+source = '''
+  parsed, err = parse_json(.message)
+  if err == null {
+    . = merge(., parsed)
+  } else {
+    svc = replace(basename!(.file), ".log", "")
+    .service = if svc == "stt" { "stt-server" } else if svc == "gateway" { "llm-gateway" } else { svc }
+  }
+'''
+
+[sinks.openobserve]
+type = "http"
+inputs = ["parse"]
+uri = "${VECTOR_ENDPOINT}/api/${OPENOBSERVE_ORG}/${OPENOBSERVE_STREAM}/_json"
+method = "post"
+auth.strategy = "basic"
+auth.user = "${OPENOBSERVE_ROOT_EMAIL}"
+auth.password = "${OPENOBSERVE_ROOT_PASSWORD}"
+compression = "gzip"
+encoding.codec = "json"
+healthcheck.enabled = true
+healthcheck.uri = "${VECTOR_ENDPOINT}/healthz"
+
+[sinks.openobserve.buffer]
+type = "disk"
+max_size = 268435488
+
+[sinks.openobserve.batch]
+max_events = 500
+timeout_secs = 2

@@ -3,6 +3,7 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 source "$ROOT/scripts/prod.env"
+export DEPLOY_COMMIT="$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || true)"
 VENV="$ROOT/.venv-prod/$1"
 DATA="$ROOT/data/prod"
 export PYTHONUNBUFFERED=1

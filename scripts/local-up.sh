@@ -7,6 +7,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 ENV_FILE="${1:-$ROOT/scripts/local.env}"
 [ -f "$ENV_FILE" ] || { echo "缺少 $ENV_FILE（复制 local.env.example 并填写）"; exit 1; }
 source "$ENV_FILE"
+export DEPLOY_COMMIT="$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || true)"
 
 : "${AUTH_FEISHU_APP_ID:?}" "${AUTH_FEISHU_APP_SECRET:?}"
 : "${BOT_APP_ID:?}" "${BOT_APP_SECRET:?}"

@@ -63,6 +63,16 @@ server {
         proxy_buffering off;
         proxy_read_timeout 1h;
     }
+    location = /logs { return 301 /logs/; }
+    location /logs/ {
+        proxy_pass http://127.0.0.1:5080;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade \$http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host \$host;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_read_timeout 1h;
+    }
     location = /prompt-studio { return 301 /prompt-studio/; }
     location ^~ /prompt-studio/ {
         proxy_pass http://10.114.64.190:8765/;
