@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 from .advisor_client import AdvisorApiError
 from .cards import action, navigation, view
 from .commands import CommandError, parse_meeting_reference
+from .jsonlog import log_context
 from .model import ModelUnavailable
 from .render import DeliveryRejected, OutboundMessage, escape_md, meeting_header
 from .runtime import DialogueStore, ExpiredAction
@@ -642,50 +643,59 @@ class BotService:
         # Existing meeting-model replies retain Markdown and their established outbox contract.
         for row in self.advisor.pending_outbox(limit=self.outbox_limit).get("rows", []):
             payload = row.get("payload") or {}
-            text = payload.get("text", "")
-            if not row.get("recipient_open_id") or not text:
+            if not row.get("recipient_open_id") or not payload.get("text"):
                 continue
-            if row.get("kind") == "reply" and row.get("meeting_no"):
-                text = (
-                    meeting_header(row.get("title"), row["meeting_no"]) + "\n\n" + text
-                )
-            try:
-                self.advisor.outbox_result(row["uuid"], "sending")
-                self.transport.send_dm(
-                    row["recipient_open_id"],
-                    OutboundMessage(
-                        text, payload.get("format", "text"), delivery_id=row["uuid"]
-                    ),
-                )
-            except Exception:
-                self.advisor.outbox_result(
-                    row["uuid"], "uncertain", error="delivery_unknown"
-                )
-            else:
-                self.advisor.outbox_result(row["uuid"], "sent")
+            with log_context(session_id=row.get("session_id")):
+                self._deliver_outbox(row, payload)
         for row in self.advisor.pending_notifications().get("notifications", []):
-            actor = row["recipient"]
-            payload = json.loads(row["payload"])
-            scope = self.store.latest_scope(actor, self.scope(actor))
-            card = self._notification_view(row["kind"], payload, actor)
-            if not self.advisor.notification_result(row["uuid"], "sending").get(
-                "claimed"
-            ):
-                continue
-            try:
-                mid = self._send(card, actor, scope, delivery_id=row["uuid"])
-            except DeliveryRejected:
-                self.advisor.notification_result(
-                    row["uuid"], "pending", error="explicit_rejection"
-                )
-            except Exception:
-                self.advisor.notification_result(
-                    row["uuid"], "uncertain", error="delivery_unknown"
-                )
-            else:
-                self.advisor.notification_result(row["uuid"], "sent", message_id=mid)
-                self._update_source(payload, card)
-                self.store.observe_event(scope, row["uuid"], card["title"])
+            with log_context(session_id=row.get("session_id")):
+                self._deliver_notification(row)
+
+    def _deliver_outbox(self, row, payload):
+        assert self.transport is not None
+        text = payload.get("text", "")
+        if row.get("kind") == "reply" and row.get("meeting_no"):
+            text = (
+                meeting_header(row.get("title"), row["meeting_no"]) + "\n\n" + text
+            )
+        try:
+            self.advisor.outbox_result(row["uuid"], "sending")
+            self.transport.send_dm(
+                row["recipient_open_id"],
+                OutboundMessage(
+                    text, payload.get("format", "text"), delivery_id=row["uuid"]
+                ),
+            )
+        except Exception:
+            self.advisor.outbox_result(
+                row["uuid"], "uncertain", error="delivery_unknown"
+            )
+        else:
+            self.advisor.outbox_result(row["uuid"], "sent")
+
+    def _deliver_notification(self, row):
+        actor = row["recipient"]
+        payload = json.loads(row["payload"])
+        scope = self.store.latest_scope(actor, self.scope(actor))
+        card = self._notification_view(row["kind"], payload, actor)
+        if not self.advisor.notification_result(row["uuid"], "sending").get(
+            "claimed"
+        ):
+            return
+        try:
+            mid = self._send(card, actor, scope, delivery_id=row["uuid"])
+        except DeliveryRejected:
+            self.advisor.notification_result(
+                row["uuid"], "pending", error="explicit_rejection"
+            )
+        except Exception:
+            self.advisor.notification_result(
+                row["uuid"], "uncertain", error="delivery_unknown"
+            )
+        else:
+            self.advisor.notification_result(row["uuid"], "sent", message_id=mid)
+            self._update_source(payload, card)
+            self.store.observe_event(scope, row["uuid"], card["title"])
 
     def _execute_operations(self):
         while not self._stop.is_set():

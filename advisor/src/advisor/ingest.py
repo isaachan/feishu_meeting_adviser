@@ -19,6 +19,7 @@ from typing import Callable, Protocol
 import websockets
 
 from .errors import StorageError
+from .jsonlog import bind_log_context
 from .models import Caption
 from .store import SessionStore
 
@@ -200,6 +201,7 @@ class _Connection:
             raise IngestError('bad_message', 'invalid start fields')
         self.session_id = session_id
         self.source = source
+        bind_log_context(session_id=session_id, source=source)
         try:
             session = self.store.require_session(self.session_id)
         except StorageError:

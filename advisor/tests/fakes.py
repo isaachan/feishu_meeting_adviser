@@ -1,4 +1,41 @@
 """Test doubles shared across advisor unit tests."""
+import io
+import json
+import logging
+
+from advisor.jsonlog import JsonFormatter
+
+
+class JsonLogCapture:
+    """Collect one logger's records as parsed JSON lines.
+
+    Formatting happens in the emitting thread, so context fields bound there
+    (session_id, source...) are visible exactly as production would write them.
+    """
+
+    def __init__(self, logger_name, level=logging.INFO):
+        self.logger_name = logger_name
+        self.level = level
+        self.records = []
+
+    def __enter__(self):
+        self._stream = io.StringIO()
+        self._handler = logging.StreamHandler(self._stream)
+        self._handler.setFormatter(JsonFormatter('advisor'))
+        logger = logging.getLogger(self.logger_name)
+        self._propagate = logger.propagate
+        self._level = logger.level
+        logger.propagate = False
+        logger.setLevel(self.level)
+        logger.addHandler(self._handler)
+        return self
+
+    def __exit__(self, *exc_info):
+        logger = logging.getLogger(self.logger_name)
+        logger.removeHandler(self._handler)
+        logger.propagate = self._propagate
+        logger.setLevel(self._level)
+        self.records = [json.loads(line) for line in self._stream.getvalue().splitlines()]
 
 
 class MockNsdp:

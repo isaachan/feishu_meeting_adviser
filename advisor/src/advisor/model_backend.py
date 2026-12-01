@@ -15,6 +15,7 @@ import time
 from urllib import error, request
 
 from .errors import ModelError
+from .jsonlog import bind_log_context
 from .settings import AdviserSettings
 
 LOG = logging.getLogger(__name__)
@@ -156,6 +157,7 @@ class RemoteModelBackend:
             raise ModelError('model_unavailable')
         request_id, content_hash = remote_identity(role, snapshot, self.settings,
                                                     self.owner_open_id, self.session_id)
+        bind_log_context(session_id=self.session_id, request_id=request_id)
         metadata = {'client': 'adviser', 'owner_open_id': self.owner_open_id}
         if self.session_id is not None:
             metadata['session_id'] = self.session_id

@@ -11,6 +11,7 @@ from pathlib import Path
 
 from .backends.base import BackendError
 from .decisions import InvalidDecision, validate
+from .jsonlog import bind_log_context, reset_log_context
 from .prompts import load_reply_markdown_rules
 from .store import GatewayStore
 
@@ -57,11 +58,12 @@ class ExecutionScheduler:
 
     def _execute(self, task):
         request_id = task['request_id']
+        metadata = json.loads(task['metadata'] or '{}')
+        token = bind_log_context(session_id=metadata.get('session_id'), request_id=request_id)
         cancel_event = threading.Event()
         with self._lock:
             self._cancellations[request_id] = cancel_event
         started = time.monotonic()
-        metadata = json.loads(task['metadata'] or '{}')
         session_id = metadata.get('session_id')
         LOG.info('execution start: request_id=%s backend=%s', request_id,
                  task['backend'])
@@ -125,6 +127,7 @@ class ExecutionScheduler:
         finally:
             with self._lock:
                 self._cancellations.pop(request_id, None)
+            reset_log_context(token)
 
     @staticmethod
     def _timings(started: float, backend=None) -> str:

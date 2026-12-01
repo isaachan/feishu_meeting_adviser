@@ -17,6 +17,8 @@ import websockets
 from advisor.ingest import IngestServer
 from advisor.store import SessionStore
 
+from fakes import JsonLogCapture
+
 
 def frame(sequence, samples=1600):
     return struct.pack('<I', sequence) + b'\x01\x00' * samples
@@ -407,6 +409,23 @@ class IsolationTests(IngestBase):
         self.send(second, frame(1))
         self.send(second, frame(2))
         self.assertEqual(json.loads(self.recv(second))['sequence'], 2)
+
+
+class LogContextTests(IngestBase):
+    def test_connection_logs_carry_session_and_source_fields(self):
+        ws = self.client()
+        with JsonLogCapture('advisor.ingest') as logs:
+            self.send(ws, self.start_payload())
+            self.recv(ws)
+            self.send(ws, json.dumps({'type': 'stream_end', 'last_sequence': 0}))
+            self.recv(ws)
+            self.wait_closed(ws)
+        records = logs.records
+        self.assertEqual([r['message'].split(':')[0] for r in records],
+                         ['ingest start', 'ingest stream_end', 'ingest closed'])
+        for record in records:
+            self.assertEqual(record['session_id'], self.session_id)
+            self.assertEqual(record['source'], 'loopback')
 
 
 class IdleTests(IngestBase):

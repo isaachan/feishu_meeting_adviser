@@ -3,6 +3,7 @@ import json
 import re
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from .jsonlog import bind_log_context
 from .scheduler import ExecutionScheduler
 from .service import GatewayService, RequestError
 
@@ -76,6 +77,7 @@ def create_handler(app: GatewayApp):
                     return
                 match = JOB_PATH.fullmatch(self.path)
                 if match:
+                    bind_log_context(request_id=match.group(1))
                     self._send(200, app.task(match.group(1)))
                     return
                 self._error(404, 'not_found')
@@ -88,15 +90,22 @@ def create_handler(app: GatewayApp):
             try:
                 if self.path == '/v1/context-sessions':
                     body = self._read_body()
+                    bind_log_context(session_id=body.get('session_id'))
                     app.service.prepare(body.get('session_id'), body.get('owner_open_id'))
                     self._send(202, {'state': 'accepted'})
                     return
                 if self.path == '/v1/inference-jobs':
-                    status, body = app.submit(self._read_body())
-                    self._send(status, body)
+                    body = self._read_body()
+                    metadata = body.get('metadata')
+                    bind_log_context(request_id=body.get('request_id'),
+                                     session_id=metadata.get('session_id')
+                                     if isinstance(metadata, dict) else None)
+                    status, response = app.submit(body)
+                    self._send(status, response)
                     return
                 match = CANCEL_PATH.fullmatch(self.path)
                 if match:
+                    bind_log_context(request_id=match.group(1))
                     self._send(200, app.cancel(match.group(1)))
                     return
                 self._error(404, 'not_found')

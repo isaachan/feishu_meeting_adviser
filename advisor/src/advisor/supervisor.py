@@ -13,6 +13,7 @@ import threading
 import time
 
 from .errors import ModelError, StorageError
+from .jsonlog import bind_log_context
 from .model_jobs import ModelJobExecutor
 from .model_backend import load_role
 from .settings import AdviserSettings
@@ -83,6 +84,7 @@ class SessionSupervisor:
     # -- loop --------------------------------------------------------------
 
     def _loop(self, session_id):
+        bind_log_context(session_id=session_id)
         role, role_version = load_role(self.settings)
         if not self.store.acquire_lease(session_id, self._lease_owner,
                                         ttl_s=30, now=self.clock()):

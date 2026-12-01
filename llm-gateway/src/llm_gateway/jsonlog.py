@@ -9,6 +9,9 @@ Usage::
     setup_logging('advisor', version=__version__)      # instead of basicConfig
     with log_context(session_id=session_id):           # every record inside carries it
         LOG.info('ingest start: session=%s', session_id)
+
+As a fallback, a ``s-<32 hex>`` token inside the message text is recognised as
+``session_id`` when no context is bound (most advisor lines already print it).
 """
 from __future__ import annotations
 
@@ -16,12 +19,14 @@ import datetime
 import json
 import logging
 import os
+import re
 import sys
 from contextlib import contextmanager
 from contextvars import ContextVar, Token
 from typing import Any, Iterator
 
 _CONTEXT: ContextVar[dict[str, Any]] = ContextVar('jsonlog_context', default={})
+_SESSION_ID = re.compile(r'\bs-[0-9a-f]{32}\b')
 
 
 def bind_log_context(**fields: Any) -> Token:
@@ -36,6 +41,11 @@ def bind_log_context(**fields: Any) -> Token:
 
 def reset_log_context(token: Token) -> None:
     _CONTEXT.reset(token)
+
+
+def current_log_context() -> dict[str, Any]:
+    """Snapshot of the correlation fields in effect for the current thread/task."""
+    return dict(_CONTEXT.get())
 
 
 @contextmanager
@@ -77,6 +87,10 @@ class JsonFormatter(logging.Formatter):
         if self.commit:
             payload['commit'] = self.commit
         payload.update(_CONTEXT.get())
+        if 'session_id' not in payload:
+            found = _SESSION_ID.search(str(message))
+            if found:
+                payload['session_id'] = found.group(0)
         if record.exc_info:
             payload['exception'] = self.formatException(record.exc_info)
         if record.stack_info:

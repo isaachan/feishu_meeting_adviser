@@ -8,8 +8,10 @@ import threading
 import unittest
 from contextlib import redirect_stderr
 
-from bot.jsonlog import (JsonFormatter, bind_log_context, log_context,
-                             reset_log_context, setup_logging)
+from bot.jsonlog import (JsonFormatter, bind_log_context, current_log_context,
+                             log_context, reset_log_context, setup_logging)
+
+SID = 's-' + '1' * 32
 
 
 def capture(logger, level, msg, *args, **kwargs):
@@ -83,6 +85,18 @@ class JsonLogTests(unittest.TestCase):
             self.assertEqual(own['session_id'], 'main')
         finally:
             reset_log_context(token)
+
+    def test_session_id_in_message_text_is_the_fallback(self):
+        plain = json.loads(capture(self.logger, logging.INFO, 'api POST /sessions/%s/end', SID))
+        self.assertEqual(plain['session_id'], SID)
+        stt = json.loads(capture(self.logger, logging.INFO, 'stt final: source_id=%s:mic', SID))
+        self.assertEqual(stt['session_id'], SID)
+        with log_context(session_id='s-other'):
+            bound = json.loads(capture(self.logger, logging.INFO, 'mentions %s', SID))
+        self.assertEqual(bound['session_id'], 's-other')
+        self.assertEqual(current_log_context(), {})
+        unrelated = json.loads(capture(self.logger, logging.INFO, 'job rm%s done', 'a' * 64))
+        self.assertNotIn('session_id', unrelated)
 
     def test_traceback_is_a_single_field(self):
         try:
