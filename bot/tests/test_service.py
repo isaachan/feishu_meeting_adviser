@@ -274,7 +274,41 @@ class BotServiceTests(unittest.TestCase):
         self.bot.poll_once()
         self.bot.poll_once()
         self.assertEqual(len(self.transport.dms), 1)
-        self.assertEqual(self.transport.dms[0][1].view["title"], "会参谋已暂停")
+        message = self.transport.dms[0][1]
+        self.assertIsNone(message.view)
+        self.assertTrue(str(message).startswith("会参谋已暂停"))
+        self.assertIn("周会（会议号 123456789）", str(message))
+
+    def test_status_notifications_are_plain_text(self):
+        self.advisor.notifications = [
+            {
+                "uuid": "n-join",
+                "recipient": "ou_A",
+                "kind": "operation.succeeded",
+                "payload": json.dumps(
+                    {"action": "join", "arguments": {}, "result": {"phase": "running"}}
+                ),
+            },
+            {
+                "uuid": "n-sub",
+                "recipient": "ou_A",
+                "kind": "subscription.approved",
+                "payload": json.dumps({"text": "你已订阅该会议。"}),
+            },
+            {
+                "uuid": "n-end",
+                "recipient": "ou_A",
+                "kind": "session.ended",
+                "payload": json.dumps({"title": "周会", "meeting_no": "123456789"}),
+            },
+        ]
+        self.bot.poll_once()
+        messages = [message for _, message in self.transport.dms]
+        self.assertTrue(all(message.view is None for message in messages))
+        sent = [str(message) for message in messages]
+        self.assertTrue(any(text.startswith("入会成功") for text in sent), sent)
+        self.assertTrue(any(text.startswith("订阅结果") for text in sent), sent)
+        self.assertTrue(any(text.startswith("会参谋已停止") for text in sent), sent)
 
     def test_click_invalidates_model_inflight_result(self):
         message = self.say()

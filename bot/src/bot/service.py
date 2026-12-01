@@ -570,7 +570,7 @@ class BotService:
                 )
             if name == "end" and result.get("phase") == "ended":
                 text = "会参谋已停止。"
-            return view("入会成功" if name == "join" else "操作结果", text)
+            return plain("入会成功" if name == "join" else "操作结果", text)
         if kind == "subscription.requested":
             args = {"request_no": payload["request_no"]}
             return view(
@@ -585,7 +585,7 @@ class BotService:
             )
         if kind.startswith("subscription."):
             state = kind.split(".", 1)[1]
-            return view(
+            return plain(
                 "订阅结果", payload.get("text") or STATES.get(state, "订阅状态已更新")
             )
         labels = {
@@ -601,9 +601,11 @@ class BotService:
             "drain_deadline": "收尾达到时限，服务已停止。",
             "manual": "停止请求已生效。",
         }
-        return view(
+        return plain(
             labels.get(kind, "会参谋通知"),
-            meeting_header(payload.get("title"), payload.get("meeting_no", ""))
+            meeting_header(
+                payload.get("title"), payload.get("meeting_no", ""), markdown=False
+            )
             + "\n"
             + payload.get("text", reason.get(payload.get("reason"), "状态已更新。")),
         )

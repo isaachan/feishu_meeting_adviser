@@ -8,7 +8,7 @@ import time
 import unittest
 from urllib import request
 
-from test_bed import TestBed, http_get_json, wait_until
+from test_bed import TestBed, http_get_json, message_title, wait_until
 
 OPENER = request.build_opener(request.ProxyHandler({}))
 
@@ -82,8 +82,8 @@ class S3SubscriptionTests(unittest.TestCase):
         while time.monotonic()<deadline:
             new=self.bed.bus.dms_to(owner)[before:]
             for message in new:
-                card=getattr(message,'view',{})
-                if card.get('title')=='订阅申请':
+                card=getattr(message,'view',None)
+                if card and card.get('title')=='订阅申请':
                     return reply,card['actions'][0]['arguments']['request_no']
             time.sleep(.02)
         self.fail(f'no approval request reached owner {owner}: {new}')
@@ -94,7 +94,7 @@ class S3SubscriptionTests(unittest.TestCase):
 
         # 小B subscribes; organizer gets the approval request (#rN in its DM)
         _reply_b, request_no = self.subscribe('ou_B', 'ou_A', '444000444')
-        approval = [t for t in bus.dms_to('ou_A') if getattr(t,'view',{}).get('title')=='订阅申请'
+        approval = [t for t in bus.dms_to('ou_A') if message_title(t)=='订阅申请'
                     and t.view['actions'][0]['arguments']['request_no']==request_no]
         self.assertTrue(approval, f'approval request missing: {bus.dms_to("ou_A")[-2:]}')
         self.assertIn('444000444', approval[0])
