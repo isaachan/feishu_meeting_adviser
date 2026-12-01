@@ -8,7 +8,7 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib import request
 
-from test_bed import TestBed, wait_until
+from test_bed import TestBed, message_title, wait_until
 from bot.advisor_client import AdvisorClient
 from bot.model import DirectModel
 from bot.render import render
@@ -84,7 +84,7 @@ class BotDialogueIntegrationTests(unittest.TestCase):
     def wait_card(self, title, *, after=0):
         def match():
             return any(
-                actor == "ou_A" and getattr(m, "view", {}).get("title") == title
+                actor == "ou_A" and message_title(m) == title
                 for actor, m in self.bed.bus.dms[after:]
             )
 
@@ -92,7 +92,7 @@ class BotDialogueIntegrationTests(unittest.TestCase):
         return next(
             m
             for actor, m in self.bed.bus.dms[after:]
-            if actor == "ou_A" and getattr(m, "view", {}).get("title") == title
+            if actor == "ou_A" and message_title(m) == title
         )
 
     def test_single_card_buttons_and_context_survive_bot_restart(self):

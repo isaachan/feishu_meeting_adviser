@@ -216,12 +216,10 @@ class BotServiceTests(unittest.TestCase):
 
     def test_no_legacy_parser_when_model_unavailable(self):
         self.model.intent = ModelUnavailable()
-        self.say("入会 123456789")
+        message = self.say("入会 123456789")
         self.assertFalse(self.advisor.calls)
-        button = self.transport.replies[-1][1].view["actions"][0]
-        self.click(button)
-        self.bot.process_once()
-        self.assertTrue(self.transport.dms[-1][1].view["items"])
+        self.assertIsNone(message.view)
+        self.assertIn("对话服务暂时不可用", str(message))
 
     def test_authorization_card_continues_original_target_without_text(self):
         self.advisor.notifications = [
@@ -319,13 +317,14 @@ class BotServiceTests(unittest.TestCase):
         self.bot.process_once()
         self.assertEqual(self.model.calls, [])
         self.assertEqual(self.advisor.calls, [])
-        self.assertEqual(self.transport.replies[-1][1].view["title"], "操作已过期")
+        self.assertTrue(str(self.transport.replies[-1][1]).startswith("操作已过期"))
 
     def test_recovered_already_completed_action_does_not_claim_still_processing(self):
         self.model.intent = Intent("join", meeting_ref="123456789")
         self.advisor.enqueue_operation = lambda *args: {"state": "succeeded"}
         message = self.say("开启 123456789")
-        self.assertEqual(message.view["title"], "操作已处理")
+        self.assertIsNone(message.view)
+        self.assertTrue(str(message).startswith("操作已处理"))
 
     def test_same_message_deduplicated_and_context_isolated(self):
         self.say("我的会议", "ou_A")

@@ -99,7 +99,7 @@ class BotService:
             return
         if chat_type != "p2p":
             self._send(
-                view("会参谋", "请在与机器人的私聊中管理会议和订阅。", actions=[]),
+                plain("会参谋", "请在与机器人的私聊中管理会议和订阅。"),
                 sender_open_id,
                 self.scope(sender_open_id, tenant),
                 reply_to=message_id,
@@ -165,7 +165,7 @@ class BotService:
             return False
         if self.clock() - task["created_at"] > 600:
             self._finish_error(
-                task, view("操作已过期", "这项请求已超过有效时间，请刷新后重新选择。")
+                task, plain("操作已过期", "这项请求已超过有效时间，请刷新后重新选择。")
             )
             return True
         actor, scope = task["actor"], task["scope"]
@@ -221,7 +221,7 @@ class BotService:
         except ModelUnavailable:
             self._finish_error(
                 task,
-                view("会参谋", "对话服务暂时不可用，你仍可以点击按钮管理会议和订阅。"),
+                plain("会参谋", "对话服务暂时不可用，请稍后重试。"),
             )
         except AdvisorApiError as exc:
             if exc.code == "advisor_unreachable":
@@ -278,11 +278,11 @@ class BotService:
         if intent.meeting_ref:
             raw = json.loads(task["input"])["text"]
             if intent.meeting_ref not in raw or name not in ("join", "subscribe"):
-                return view("请选择会议", "请从会议列表选择要操作的场次。"), None
+                return plain("请选择会议", "请从会议列表选择要操作的场次。"), None
             try:
                 no, password = parse_meeting_reference(intent.meeting_ref)
             except CommandError:
-                return view("会议引用无效", "请提供完整会议链接或 9 位会议号。"), None
+                return plain("会议引用无效", "请提供完整会议链接或 9 位会议号。"), None
             return self._dispatch(
                 task,
                 name,
@@ -310,11 +310,11 @@ class BotService:
                 operation_id, task["actor"], name, args
             )
             if accepted.get("state") != "pending":
-                return view(
+                return plain(
                     "操作已处理",
                     "这项操作已经处理过，请查看当前状态或已收到的结果通知。",
                 ), None
-            return view(
+            return plain(
                 "正在入会" if name == "join" else "正在处理",
                 "已接收操作，完成后会通知你，无需重复提交。",
             ), None
@@ -326,7 +326,7 @@ class BotService:
             return self._subscriptions(task)
         if name == "resume":
             return self._dispatch(task, args["action"], args.get("arguments", {}))
-        return view("会参谋", "选择功能开始。"), None
+        return plain("会参谋", "选择功能开始。"), None
 
     def _meetings(self, task, args):
         result = self.advisor.list_meetings(task["actor"])
@@ -499,7 +499,9 @@ class BotService:
 
     def _error_view(self, code, extra, *, resume=None):
         if code != "authorization_required":
-            return view("操作未完成", ERRORS.get(code, "操作失败，请刷新状态后重试。"))
+            return plain(
+                "操作未完成", ERRORS.get(code, "操作失败，请刷新状态后重试。")
+            )
         labels = {
             "feishu": "授权飞书",
             "nsdp": "提交版本计划凭据",

@@ -134,6 +134,14 @@ class FakeSttServer:
         return f'ws://127.0.0.1:{self.port}'
 
 
+def message_title(message):
+    """Title of an interactive card, or the first line of a plain text reply."""
+    view = getattr(message, 'view', None)
+    if view:
+        return view.get('title', '')
+    return str(message).split('\n', 1)[0]
+
+
 class FakeImBus:
     """Fake Feishu IM: drives BotService and captures every outbound message."""
 
@@ -173,13 +181,13 @@ class FakeImBus:
             time.sleep(0.02)
         else:
             return ''
-        if getattr(reply,'view',{}).get('title') not in ('正在入会','正在处理'):
+        if message_title(reply) not in ('正在入会','正在处理'):
             return reply
         deadline=time.monotonic()+20
         while time.monotonic()<deadline:
             with self._lock:
                 results=[m for actor,m in self.dms[before_dms:] if actor==open_id
-                    and getattr(m,'view',{}).get('title') in ('入会成功','操作结果','操作未完成','需要完成授权')]
+                    and message_title(m) in ('入会成功','操作结果','操作未完成','需要完成授权')]
             if results:return results[-1]
             time.sleep(.02)
         raise AssertionError(f'operation result missing: {text}')
@@ -188,7 +196,7 @@ class FakeImBus:
         """Send a slow 入会 command (T6): ack reply is immediate, the real
         outcome (success command / error link) arrives as a DM; returns both."""
         result = self.user_says(service,open_id,text)
-        ack = next((m for _,m in reversed(self.replies) if getattr(m,'view',{}).get('title')=='正在入会'), '')
+        ack = next((m for _,m in reversed(self.replies) if message_title(m)=='正在入会'), '')
         return ack,result
 
     def dms_to(self, open_id):
