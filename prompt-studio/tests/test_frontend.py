@@ -49,5 +49,28 @@ class FrontendApiUrlTests(unittest.TestCase):
         self.assertIn('fetch(apiUrl(path), options)', html)
 
 
+class ThemeToggleTests(unittest.TestCase):
+    def setUp(self):
+        self.html = INDEX.read_text(encoding='utf-8')
+
+    def test_header_offers_auto_dark_light(self):
+        self.assertIn('id="theme"', self.html)
+        for choice in ('auto', 'dark', 'light'):
+            self.assertIn(f'<option value="{choice}">{choice}</option>', self.html)
+
+    def test_light_theme_overrides_palette(self):
+        self.assertIn(':root[data-theme="light"]', self.html)
+
+    def test_theme_persisted_and_applied(self):
+        for name in ('resolvedTheme', 'applyTheme', 'saveTheme', 'loadTheme'):
+            self.assertIn(f'function {name}(', self.html)
+        self.assertIn("localStorage.setItem(THEME_KEY", self.html)
+        self.assertIn('document.documentElement.dataset.theme', self.html)
+
+    def test_auto_tracks_system_preference(self):
+        self.assertIn('prefers-color-scheme: light', self.html)
+        self.assertIn("addEventListener('change'", self.html)
+
+
 if __name__ == '__main__':
     unittest.main()

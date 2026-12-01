@@ -8,6 +8,7 @@ from pathlib import Path
 from . import __version__
 from .advisor_client import AdvisorAdminClient
 from .auth import AuthClient
+from .jsonlog import setup_logging
 from .server import SERVICES, build_server
 
 LOG = logging.getLogger(__name__)
@@ -43,8 +44,7 @@ def main() -> None:
                    if part.strip()]
     if not admin_users:
         parser.error('ADMIN_USERS is required (comma-separated Feishu user_id)')
-    logging.basicConfig(level=logging.INFO,
-                        format='%(asctime)s %(levelname)s %(message)s')
+    setup_logging('admin-site', version=__version__)
 
     advisor = AdvisorAdminClient(args.advisor_url)
     server = build_server(advisor, args.logs_dir, admin_users=admin_users,

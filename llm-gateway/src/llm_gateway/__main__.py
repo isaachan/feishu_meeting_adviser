@@ -10,6 +10,7 @@ import threading
 from . import __version__
 from .api import GatewayApp, create_server
 from .backends.fake import FakeBackend
+from .jsonlog import setup_logging
 from .scheduler import ExecutionScheduler
 from .service import GatewayService, Limits
 from .store import GatewayStore
@@ -81,8 +82,7 @@ def main(argv=None):
     if not args.command:
         parser().print_help()
         return 0
-    logging.basicConfig(level=logging.INFO,
-                        format='%(asctime)s %(levelname)s %(message)s')
+    setup_logging('llm-gateway', version=__version__)
     try:
         database = args.database or default_database()
         store = GatewayStore(database)

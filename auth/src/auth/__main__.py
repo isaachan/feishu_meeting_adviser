@@ -8,6 +8,7 @@ from pathlib import Path
 from . import __version__
 from .api import build_server
 from .config import FeishuAppCredentials, Config, load_credentials, load_config
+from .jsonlog import setup_logging
 from .service import AuthService
 
 LOG = logging.getLogger(__name__)
@@ -35,7 +36,7 @@ def main() -> None:
                        help='stub OAuth transport (integration bed only; code=open_id)')
 
     args = parser.parse_args()
-    logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
+    setup_logging('auth', version=__version__)
 
     if args.command == 'check':
         credentials = load_credentials(args.data_dir)

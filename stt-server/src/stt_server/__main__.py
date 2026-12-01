@@ -9,6 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from . import __version__
+from .jsonlog import setup_logging
 from .service import MAX_MESSAGE_BYTES, SttService
 
 LOG = logging.getLogger(__name__)
@@ -100,8 +101,7 @@ def _build_auth(args):
 
 def main(argv=None) -> int:
     args = parser().parse_args(argv)
-    logging.basicConfig(level=logging.INFO,
-                        format='%(asctime)s %(levelname)s %(message)s')
+    setup_logging('stt-server', version=__version__)
     if not args.command:
         parser().print_help()
         return 0

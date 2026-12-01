@@ -7,7 +7,12 @@
 <style>
   :root { color-scheme: dark; --bg:#111417; --panel:#191e23; --line:#2c343c;
           --text:#d9e0e6; --muted:#8d9aa6; --accent:#59a6ff; --warn:#ffb454;
-          --bad:#ff6b6b; --good:#57d38c; }
+          --bad:#ff6b6b; --good:#57d38c; --sunken:#0e1114; --btn:#24303a;
+          --btn-primary:#1f4f80; --btn-primary-border:#2f6fa8; }
+  :root[data-theme="light"] { color-scheme: light; --bg:#f5f7fa; --panel:#ffffff;
+          --line:#d6dee7; --text:#1f2933; --muted:#64748b; --accent:#2f6fd0;
+          --warn:#a25b00; --bad:#c0392b; --good:#1e874b; --sunken:#eef2f7;
+          --btn:#e8eef5; --btn-primary:#2f6fd0; --btn-primary-border:#2f6fd0; }
   * { box-sizing: border-box; }
   body { margin:0; background:var(--bg); color:var(--text);
          font:13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
@@ -20,15 +25,15 @@
   section { background:var(--panel); border:1px solid var(--line);
             border-radius:6px; padding:10px; margin-bottom:12px; }
   h2 { font-size:13px; margin:0 0 8px; color:var(--muted); font-weight:600; }
-  textarea, input, select { width:100%; background:#0e1114; color:var(--text);
+  textarea, input, select { width:100%; background:var(--sunken); color:var(--text);
             border:1px solid var(--line); border-radius:4px; padding:6px;
             font:inherit; }
   textarea { resize:vertical; }
-  button { background:#24303a; color:var(--text); border:1px solid var(--line);
+  button { background:var(--btn); color:var(--text); border:1px solid var(--line);
            border-radius:4px; padding:5px 10px; cursor:pointer; font:inherit; }
   button:hover { border-color:var(--accent); }
   button:disabled { opacity:.45; cursor:default; border-color:var(--line); }
-  button.primary { background:#1f4f80; border-color:#2f6fa8; }
+  button.primary { background:var(--btn-primary); border-color:var(--btn-primary-border); }
   .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap;
          margin:6px 0; }
   .row > label { color:var(--muted); }
@@ -43,14 +48,14 @@
             border:1px solid var(--bad); color:var(--bad); border-radius:4px;
             white-space:pre-wrap; }
   pre { margin:0; white-space:pre-wrap; overflow-wrap:anywhere;
-        background:#0e1114; border:1px solid var(--line); border-radius:4px;
+        background:var(--sunken); border:1px solid var(--line); border-radius:4px;
         padding:8px; max-height:360px; overflow:auto; }
   .record { border-top:1px solid var(--line); padding:6px 0; }
   .record:first-child { border-top:0; }
   .who { color:var(--accent); }
   .who.llm { color:var(--good); }
   .card { border:1px solid var(--line); border-radius:4px; padding:8px;
-          margin:8px 0; background:#0e1114; }
+          margin:8px 0; background:var(--sunken); }
   .stat { display:flex; gap:14px; flex-wrap:wrap; color:var(--muted); }
   code { color:var(--warn); }
 </style>
@@ -64,6 +69,12 @@
   <span class="muted">model</span>
   <input id="model" style="width:240px" spellcheck="false">
   <button id="apply-model">切换模型</button>
+  <label for="theme" class="muted">主题</label>
+  <select id="theme" style="width:100px">
+    <option value="auto">auto</option>
+    <option value="dark">dark</option>
+    <option value="light">light</option>
+  </select>
 </header>
 <div id="banner"></div>
 <main>
@@ -118,6 +129,30 @@
 'use strict';
 const $ = (id) => document.getElementById(id);
 const state = { run: null, prompts: {}, poll: null };
+const THEME_KEY = 'prompt-studio-theme';
+const themeMedia = window.matchMedia
+  ? window.matchMedia('(prefers-color-scheme: light)') : null;
+
+function resolvedTheme(choice) {
+  if (choice === 'auto') return themeMedia && themeMedia.matches ? 'light' : 'dark';
+  return choice === 'light' ? 'light' : 'dark';
+}
+
+function applyTheme(choice) {
+  document.documentElement.dataset.theme = resolvedTheme(choice);
+}
+
+function saveTheme(choice) {
+  try { localStorage.setItem(THEME_KEY, choice); } catch (_) { /* ignore */ }
+}
+
+function loadTheme() {
+  let choice = 'auto';
+  try { choice = localStorage.getItem(THEME_KEY) || 'auto'; } catch (_) { choice = 'auto'; }
+  if (!['auto', 'dark', 'light'].includes(choice)) choice = 'auto';
+  $('theme').value = choice;
+  applyTheme(choice);
+}
 
 function el(tag, attrs, ...children) {
   const node = document.createElement(tag);
@@ -312,6 +347,15 @@ function bind() {
   $('parse').onclick = () => parseTranscript().catch(showError);
   $('start').onclick = () => startRun().catch(showError);
   $('mode').onchange = () => setBusy(false);
+  $('theme').onchange = () => {
+    saveTheme($('theme').value);
+    applyTheme($('theme').value);
+  };
+  if (themeMedia && themeMedia.addEventListener) {
+    themeMedia.addEventListener('change', () => {
+      if ($('theme').value === 'auto') applyTheme('auto');
+    });
+  }
   $('prompt-name').onchange = showPrompt;
   $('reload-prompts').onclick = () => loadPrompts().catch(showError);
   $('save-prompt').onclick = async () => {
@@ -337,6 +381,7 @@ function bind() {
 
 async function boot() {
   bind();
+  loadTheme();
   try {
     await refreshConfig();
     await loadPrompts();

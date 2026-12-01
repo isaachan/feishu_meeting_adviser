@@ -6,6 +6,7 @@ import os
 
 from . import __version__
 from .advisor_client import AdvisorClient
+from .jsonlog import setup_logging
 from .service import BotService
 from .model import DirectModel
 from .runtime import DialogueStore
@@ -64,9 +65,7 @@ def main() -> None:
     )
 
     args = parser.parse_args()
-    logging.basicConfig(
-        level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s"
-    )
+    setup_logging("bot", version=__version__)
 
     if not (args.app_id and args.app_secret):
         raise SystemExit(
