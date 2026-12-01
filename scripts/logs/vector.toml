@@ -1,16 +1,19 @@
-# Vector config of the meeting-advisor log platform.
-# ${VAR} references are resolved by Vector from the environment that
-# scripts/logs-run.sh exports; nothing here is templated on disk.
+# Vector config template of the meeting-advisor log platform.
+# @NAME@ placeholders are rendered by scripts/logs-run.sh at every start
+# (Vector 0.63 no longer interpolates ${ENV} itself). Rendered copy lives in
+# <data>/vector/vector.toml (mode 600: it carries the OpenObserve password).
+# The OpenObserve URL placeholder includes the base path when ZO_BASE_URI is
+# set, because OpenObserve then serves /healthz and /api under it as well.
 
-data_dir = "${VECTOR_DATA_DIR}"
+data_dir = "@VECTOR_DATA_DIR@"
 
 [api]
 enabled = true
-address = "127.0.0.1:8686"
+address = "@VECTOR_API_ADDR@"
 
 [sources.app_logs]
 type = "file"
-include = ["${LOGS_DIR}/*.log"]
+include = ["@LOGS_DIR@/*.log"]
 max_line_bytes = 1048576
 host_key = ""
 
@@ -21,10 +24,10 @@ type = "remap"
 inputs = ["app_logs"]
 source = '''
   parsed, err = parse_json(.message)
-  if err == null {
-    . = merge(., parsed)
+  if err == null && is_object(parsed) {
+    . = merge!(., parsed)
   } else {
-    svc = replace(basename!(.file), ".log", "")
+    svc = replace!(basename!(.file), ".log", "")
     .service = if svc == "stt" { "stt-server" } else if svc == "gateway" { "llm-gateway" } else { svc }
   }
 '''
@@ -32,15 +35,19 @@ source = '''
 [sinks.openobserve]
 type = "http"
 inputs = ["parse"]
-uri = "${VECTOR_ENDPOINT}/api/${OPENOBSERVE_ORG}/${OPENOBSERVE_STREAM}/_json"
+uri = "@OPENOBSERVE_URL@/api/@OPENOBSERVE_ORG@/@OPENOBSERVE_STREAM@/_json"
 method = "post"
 auth.strategy = "basic"
-auth.user = "${OPENOBSERVE_ROOT_EMAIL}"
-auth.password = "${OPENOBSERVE_ROOT_PASSWORD}"
+auth.user = "@OPENOBSERVE_ROOT_EMAIL@"
+auth.password = "@OPENOBSERVE_ROOT_PASSWORD@"
 compression = "gzip"
 encoding.codec = "json"
+# OpenObserve _json takes one JSON array per request, not newline-delimited
+# records: join the batch's JSON events with commas and wrap in brackets.
+framing.method = "character_delimited"
+framing.character_delimited.delimiter = ","
 healthcheck.enabled = true
-healthcheck.uri = "${VECTOR_ENDPOINT}/healthz"
+healthcheck.uri = "@OPENOBSERVE_URL@/healthz"
 
 [sinks.openobserve.buffer]
 type = "disk"

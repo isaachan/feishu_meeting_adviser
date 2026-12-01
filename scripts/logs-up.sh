@@ -87,13 +87,15 @@ start() { # component port path
   [[ "$ready" == 1 ]] || { echo "$component health check failed on port $port" >&2; exit 1; }
   echo "$component: healthy on port $port"
 }
-start openobserve 5080 /healthz
+start openobserve 5080 "${OPENOBSERVE_BASE_URI-/logs}/healthz"
 start vector 8686 /health
 {
   echo "installed_at: $(date -Is)"
   for binary in openobserve vector; do
     printf '%s sha256: %s\n' "$binary" "$(sha256sum "$BIN/$binary" | cut -d' ' -f1)"
   done
-  echo "vector version: $("$BIN/vector" --version 2>&1 | head -1)"
+  for binary in openobserve vector; do
+    printf '%s version: %s\n' "$binary" "$("$BIN/$binary" --version 2>&1 | head -1)"
+  done
 } > "$DATA/log-platform-versions"
-echo "Log platform started; UI at ${PUBLIC_BASE_URL%/}/logs (versions in data/prod/log-platform-versions)"
+echo "Log platform started; UI at ${PUBLIC_BASE_URL%/}${OPENOBSERVE_BASE_URI-/logs}/web/ (versions in data/prod/log-platform-versions)"

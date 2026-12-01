@@ -1,0 +1,117 @@
+# Vector unit tests for the `parse` transform in vector.toml. Run against a rendered
+# config (placeholders substituted), e.g. via integrations/test_log_platform_live.py:
+#   vector test -c <rendered>/vector.toml -c scripts/logs/vector.test.toml
+
+[[tests]]
+name = "json line keeps its fields and the file path"
+
+[[tests.inputs]]
+insert_at = "parse"
+type = "log"
+
+[tests.inputs.log_fields]
+file = "/srv/meeting/data/prod/logs/advisor.log"
+source_type = "file"
+message = "{\"@timestamp\":\"2026-12-01T08:31:45.123456Z\",\"level\":\"info\",\"service\":\"advisor\",\"logger\":\"advisor.ingest\",\"message\":\"ingest start: session=s-0123456789abcdef0123456789abcdef source=loopback\",\"session_id\":\"s-0123456789abcdef0123456789abcdef\",\"source\":\"loopback\",\"exception\":\"Traceback\\n  at x\"}"
+
+[[tests.outputs]]
+extract_from = "parse"
+
+[[tests.outputs.conditions]]
+type = "vrl"
+source = '''
+  assert_eq!(.service, "advisor")
+  assert_eq!(.level, "info")
+  assert_eq!(.logger, "advisor.ingest")
+  assert_eq!(.message, "ingest start: session=s-0123456789abcdef0123456789abcdef source=loopback")
+  assert_eq!(.session_id, "s-0123456789abcdef0123456789abcdef")
+  assert_eq!(.source, "loopback")
+  assert_eq!(."@timestamp", "2026-12-01T08:31:45.123456Z")
+  assert_eq!(.exception, "Traceback\n  at x")
+  assert_eq!(.file, "/srv/meeting/data/prod/logs/advisor.log")
+  assert!(!exists(.host))
+'''
+
+[[tests]]
+name = "json service wins over the file name"
+
+[[tests.inputs]]
+insert_at = "parse"
+type = "log"
+
+[tests.inputs.log_fields]
+file = "/srv/meeting/data/prod/logs/stt.log"
+source_type = "file"
+message = "{\"@timestamp\":\"2026-12-01T08:31:46.000000Z\",\"level\":\"info\",\"service\":\"stt-server\",\"message\":\"stt final: source_id=s-0123456789abcdef0123456789abcdef:loopback\"}"
+
+[[tests.outputs]]
+extract_from = "parse"
+
+[[tests.outputs.conditions]]
+type = "vrl"
+source = '''
+  assert_eq!(.service, "stt-server")
+  assert_eq!(.message, "stt final: source_id=s-0123456789abcdef0123456789abcdef:loopback")
+  assert_eq!(.level, "info")
+'''
+
+[[tests]]
+name = "plain-text lines are shipped as-is with the service from the file name"
+
+[[tests.inputs]]
+insert_at = "parse"
+type = "log"
+
+[tests.inputs.log_fields]
+file = "/srv/meeting/data/prod/logs/stt.log"
+source_type = "file"
+message = "WARN sherpa-onnx offline-streaming-gzip-ctc: some native warning"
+
+[[tests.inputs]]
+insert_at = "parse"
+type = "log"
+
+[tests.inputs.log_fields]
+file = "/srv/meeting/data/prod/logs/gateway.log"
+source_type = "file"
+message = "Traceback (most recent call last):"
+
+[[tests.inputs]]
+insert_at = "parse"
+type = "log"
+
+[tests.inputs.log_fields]
+file = "/srv/meeting/data/prod/logs/admin-site.log"
+source_type = "file"
+message = "[1, 2, 3]"
+
+[[tests.outputs]]
+extract_from = "parse"
+
+[[tests.outputs.conditions]]
+type = "vrl"
+source = '''
+  assert_eq!(.service, "stt-server")
+  assert_eq!(.message, "WARN sherpa-onnx offline-streaming-gzip-ctc: some native warning")
+  assert!(!exists(.level))
+'''
+
+[[tests.outputs]]
+extract_from = "parse"
+
+[[tests.outputs.conditions]]
+type = "vrl"
+source = '''
+  assert_eq!(.service, "llm-gateway")
+  assert_eq!(.message, "Traceback (most recent call last):")
+'''
+
+[[tests.outputs]]
+extract_from = "parse"
+
+[[tests.outputs.conditions]]
+type = "vrl"
+source = '''
+  assert_eq!(.service, "admin-site")
+  assert_eq!(.message, "[1, 2, 3]")
+'''

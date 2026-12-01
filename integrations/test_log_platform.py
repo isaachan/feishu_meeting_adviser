@@ -68,6 +68,11 @@ class LogPlatformScriptTests(unittest.TestCase):
                           'delaycompress', 'missingok'):
             self.assertIn(directive, rotate)
 
+    def test_up_health_checks_follow_the_base_uri(self):
+        up = (SCRIPTS / 'logs-up.sh').read_text()
+        self.assertIn('start openobserve 5080 "${OPENOBSERVE_BASE_URI-/logs}/healthz"', up)
+        self.assertIn('start vector 8686 /health', up)
+
     def test_nginx_exposes_openobserve_under_logs_with_websockets(self):
         nginx = render(heredoc('prod-up.sh', 'nginx_config'))
         self.assertIn('location = /logs { return 301 /logs/; }\n', nginx)
@@ -75,20 +80,35 @@ class LogPlatformScriptTests(unittest.TestCase):
         self.assertIn('proxy_set_header Upgrade $http_upgrade;\n', nginx)
         self.assertIn('proxy_set_header Connection "upgrade";\n', nginx)
 
-    def test_vector_config_is_valid_and_only_uses_exported_variables(self):
-        toml = (SCRIPTS / 'logs' / 'vector.toml').read_text()
-        config = tomllib.loads(toml)
-        self.assertEqual(config['sources']['app_logs']['include'], ['${LOGS_DIR}/*.log'])
-        self.assertEqual(config['sinks']['openobserve']['uri'],
-                         '${VECTOR_ENDPOINT}/api/${OPENOBSERVE_ORG}/${OPENOBSERVE_STREAM}/_json')
+    def test_vector_template_placeholders_are_all_rendered_by_the_launcher(self):
+        template = (SCRIPTS / 'logs' / 'vector.toml').read_text()
+        code = '\n'.join(line for line in template.splitlines() if not line.startswith('#'))
+        config = tomllib.loads(template)
+        self.assertEqual(config['sources']['app_logs']['include'], ['@LOGS_DIR@/*.log'])
+        sink = config['sinks']['openobserve']
+        self.assertEqual(sink['uri'], '@OPENOBSERVE_URL@/api/@OPENOBSERVE_ORG@/@OPENOBSERVE_STREAM@/_json')
+        self.assertEqual(sink['healthcheck']['uri'], '@OPENOBSERVE_URL@/healthz')
+        self.assertEqual((sink['framing']['method'], sink['framing']['character_delimited']['delimiter']),
+                         ('character_delimited', ','))
+        self.assertNotIn('payload_prefix', sink)
         run = (SCRIPTS / 'logs-run.sh').read_text()
-        provided = set(re.findall(r'\$\{([A-Z_]+)', run)) | set(re.findall(r'\b([A-Z_]+)=', run))
-        code = '\n'.join(line for line in toml.splitlines() if not line.startswith('#'))
-        referenced = set(re.findall(r'\$\{([A-Z_]+)\}', code))
-        self.assertEqual(referenced - provided, set())
-        for variable in ('LOGS_DIR', 'VECTOR_DATA_DIR', 'VECTOR_ENDPOINT', 'OPENOBSERVE_STREAM'):
-            self.assertRegex(run, rf'\b{variable}=')
-        self.assertIn('source "$ROOT/scripts/prod.env"', run)
+        rendered = re.search(r'for name in (.*?); do', run, re.S).group(1).split()
+        self.assertEqual(set(re.findall(r'@([A-Z_]+)@', code)) - set(rendered), set())
+        for name in rendered:
+            self.assertTrue(re.search(rf'\b{name}=', run) or '"${' + name + ':?}"' in run, name)
+        self.assertIn('"${text//@${name}@/${!name}}"', run)
+        self.assertIn('exec "$BIN/vector" --config "$VECTOR_DATA_DIR/vector.toml"', run)
+        self.assertEqual(config['api']['address'], '@VECTOR_API_ADDR@')
+
+    def test_launcher_overrides_let_the_platform_run_against_any_data_dir(self):
+        run = (SCRIPTS / 'logs-run.sh').read_text()
+        for override in ('LOG_PLATFORM_DATA_DIR', 'LOG_PLATFORM_ENV_FILE', 'LOG_PLATFORM_BIN_DIR',
+                         'OPENOBSERVE_BASE_URI', 'OPENOBSERVE_RETENTION_DAYS'):
+            self.assertIn(override, run)
+        self.assertIn('export OPENOBSERVE_BASE_URI="${OPENOBSERVE_BASE_URI-/logs}"', run)
+        self.assertIn('export OPENOBSERVE_URL="${OPENOBSERVE_URL:-http://127.0.0.1:5080${OPENOBSERVE_BASE_URI}}"', run)
+        self.assertIn('export ZO_ROOT_USER_EMAIL="$OPENOBSERVE_ROOT_EMAIL"', run)
+        self.assertIn('ZO_COMPACT_DATA_RETENTION_DAYS="${OPENOBSERVE_RETENTION_DAYS:-60}"', run)
 
     def test_credentials_and_commit_come_from_prod_env(self):
         example = (SCRIPTS / 'prod.env.example').read_text()

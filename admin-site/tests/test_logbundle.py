@@ -7,7 +7,7 @@ import zipfile
 
 from admin_site.advisor_client import AdvisorApiError
 from admin_site import logbundle
-from admin_site.logbundle import (SessionLogBundles, context_query, render_line,
+from admin_site.logbundle import (ORDER, SessionLogBundles, context_query, render_line,
                                   session_query, sql_literal, time_window)
 from admin_site.openobserve import OpenObserveError
 
@@ -59,10 +59,11 @@ class QueryTests(unittest.TestCase):
     def test_session_query_matches_field_or_text_and_quotes_input(self):
         self.assertEqual(session_query(SID),
                          f"SELECT * FROM app_logs WHERE session_id = '{SID}' "
-                         f"OR str_match(message, '{SID}') ORDER BY _timestamp ASC")
+                         f"OR str_match(message, '{SID}') {ORDER}")
+        self.assertEqual(ORDER, 'ORDER BY _timestamp ASC, service ASC, message ASC')
         self.assertEqual(sql_literal("s-'x"), "'s-''x'")
         self.assertEqual(session_query('abc', with_field=False),
-                         "SELECT * FROM app_logs WHERE str_match(message, 'abc') ORDER BY _timestamp ASC")
+                         f"SELECT * FROM app_logs WHERE str_match(message, 'abc') {ORDER}")
 
     def test_context_query_defaults_to_warning_error_of_other_sessions(self):
         query = context_query(SID)
@@ -92,7 +93,9 @@ class QueryTests(unittest.TestCase):
 class BundleTests(unittest.TestCase):
     def bundle(self, pages, **kwargs):
         openobserve = FakeOpenObserve(pages)
-        return SessionLogBundles(openobserve, FakeAdvisor(), clock=lambda: NOW, **kwargs), openobserve
+        bundles = SessionLogBundles(openobserve, FakeAdvisor(), clock=lambda: NOW,
+                                    page_size=2, **kwargs)
+        return bundles, openobserve
 
     def test_zip_layout_grouping_and_paging(self):
         session_sql, context_sql = session_query(SID), context_query(SID)
@@ -103,7 +106,8 @@ class BundleTests(unittest.TestCase):
             context_sql: [([event('auth', 'token refresh failed', level='error', session_id=None)], 1)]})
         filename, body = bundles.build(SID)
         self.assertRegex(filename, rf'session-{SID}-logs-\d{{8}}-\d{{6}}\.zip')
-        self.assertEqual([(call[3], call[4]) for call in openobserve.calls], [(1000, 0), (1000, 2), (1000, 0)])
+        self.assertEqual([(call[3], call[4]) for call in openobserve.calls],
+                         [(2, 0), (2, 2), (2, 0)])
         self.assertEqual(openobserve.calls[0][1:3], time_window(SESSION, NOW))
         with zipfile.ZipFile(io.BytesIO(body)) as archive:
             names = archive.namelist()
@@ -136,14 +140,15 @@ class BundleTests(unittest.TestCase):
 
     def test_caps_mark_the_bundle_truncated(self):
         sql = session_query(SID)
-        bundles, openobserve = self.bundle({sql: [([event('advisor', 'x')] * 1000, 2500)]}, max_events=1000)
+        bundles, openobserve = self.bundle({sql: [([event('advisor', 'x')] * 2, 2500)]},
+                                           max_events=2)
         _, body = bundles.build(SID)
         self.assertEqual(len(openobserve.calls), 2)
         with zipfile.ZipFile(io.BytesIO(body)) as archive:
             meta = json.loads(archive.read('meta.json'))
             self.assertIn('截断：是', archive.read('README.txt').decode())
         self.assertTrue(meta['truncated'])
-        self.assertEqual(meta['limits'], {'max_events': 1000, 'max_bytes': logbundle.MAX_BYTES})
+        self.assertEqual(meta['limits'], {'max_events': 2, 'max_bytes': logbundle.MAX_BYTES})
 
     def test_missing_session_id_field_falls_back_to_text_search(self):
         bundles, openobserve = self.bundle({})

@@ -1,6 +1,10 @@
 """OpenObserve search client for the session log bundles (stdlib only).
 
-Speaks ``POST /api/{org}/_search`` (SQL + time range + ``from``/``size`` paging).
+Speaks ``POST /api/{org}/_search?use_cache=false`` (SQL + time range +
+``from``/``size`` paging). The query string bypasses OpenObserve's result cache,
+which would otherwise replay a stale page for a session still being logged.
+The response's ``total`` is the page size, not the overall match count (verified
+against OpenObserve v1.2.0), so callers page until a short page comes back.
 The stream contract is documented in docs/LOGGING.md.
 """
 import base64
@@ -27,11 +31,11 @@ class OpenObserveClient:
 
     def search(self, sql, start_us, end_us, *, size=1000, offset=0,
                search_type='download'):
-        """Return ``(hits, total)`` for one page of the query."""
+        """Return ``(hits, total)`` for one page of the query; ``total`` == page size."""
         body = {'query': {'sql': sql, 'start_time': int(start_us), 'end_time': int(end_us),
                           'from': int(offset), 'size': int(size)},
                 'search_type': search_type}
-        req = request.Request(f'{self.base_url}/api/{self.org}/_search',
+        req = request.Request(f'{self.base_url}/api/{self.org}/_search?use_cache=false',
                               data=json.dumps(body).encode(), method='POST',
                               headers=self._headers)
         try:

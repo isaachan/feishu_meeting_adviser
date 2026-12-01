@@ -1,6 +1,6 @@
 # 日志平台（OpenObserve + Vector）
 
-状态：**已实现（T20），待生产验收**。本文是日志字段契约、离线安装手册与运维手册；部署总览见 [DEPLOYMENT](DEPLOYMENT.md) §8。
+状态：**已实现（T20）并在本机 Linux 容器里完成端到端预演（§8），待生产验收**。本文是日志字段契约、离线安装手册与运维手册；部署总览见 [DEPLOYMENT](DEPLOYMENT.md) §8。
 
 ## 1. 目标与拓扑
 
@@ -69,18 +69,20 @@ admin ───┘                                              admin-site「下
 
 ### 4.2 在有外网的笔记本上下载两个二进制
 
+预演通过的组合：**Vector 0.63.0 + OpenObserve v1.2.0**（二进制已放在本仓库工作机的 `data/prod/dist/`，附 `SHA256SUMS.txt`，可直接 scp）。
+
 | 组件 | 来源 | 取什么 |
 |---|---|---|
-| Vector | <https://github.com/vectordotdev/vector/releases> | `vector-<版本>-x86_64-unknown-linux-gnu.tar.gz`，解包取 `vector-x86_64-unknown-linux-gnu/bin/vector` |
-| OpenObserve | <https://github.com/openobserve/openobserve/releases>（或 <https://openobserve.ai/downloads/>） | `openobserve-<版本>-x86_64-unknown-linux-musl.tar.gz`（glibc 旧或不确定时选 musl），解包取单个 `openobserve` 二进制 |
+| Vector | <https://github.com/vectordotdev/vector/releases> | `vector-<版本>-x86_64-unknown-linux-musl.tar.gz`（musl 静态构建，不依赖服务器 glibc），解包取 `vector-x86_64-unknown-linux-musl/bin/vector` |
+| OpenObserve | <https://downloads.openobserve.ai/releases/openobserve/v<版本>/openobserve-v<版本>-linux-amd64-musl.tar.gz>（GitHub Release 页已不附二进制；列出的 `openobserve-ee-*` 是企业版） | 同样选 **musl**：`-linux-amd64.tar.gz` 的 glibc 构建要求 glibc ≥ 2.39（Ubuntu 24.04+）。解包得到单个 `openobserve` |
 
-建议同时记下 sha256（`shasum -a 256 <文件>`），与服务器上 `data/prod/log-platform-versions` 对照。
+两个文件分别改名为 `vector`、`openobserve`。记下 sha256（`shasum -a 256 <文件>`），与服务器上 `data/prod/log-platform-versions` 对照。
 
 ### 4.3 拷到服务器并安装
 
 ```bash
-# 笔记本
-scp vector openobserve <server>:~/feishu_meeting_advisor/data/prod/dist/
+# 笔记本（data/prod/dist/ 里已放好两个二进制与 SHA256SUMS.txt）
+scp data/prod/dist/vector data/prod/dist/openobserve <server>:~/feishu_meeting_advisor/data/prod/dist/
 
 # 服务器（部署用户）
 cd ~/feishu_meeting_adviser
@@ -92,7 +94,9 @@ git pull                                   # 包含日志平台脚本的 commit
 scripts/logs-up.sh                         # 幂等：装 unit/logrotate、起服务、健康检查
 ```
 
-`logs-up.sh` 做的事：把 `data/prod/dist/{openobserve,vector}` 原子替换到 `data/prod/bin/`；安装 `meeting-logs@.service`（模板单元，实例 `openobserve` / `vector`）与 `/etc/logrotate.d/meeting-advisor`；**首次安装会先 `logrotate -f` 归档现有纯文本日志**（避免把历史以入库时间灌进来），然后启动并等待 `127.0.0.1:5080/healthz`、`127.0.0.1:8686/health`；把二进制 sha256 与 Vector 版本写到 `data/prod/log-platform-versions`。
+`logs-up.sh` 做的事：把 `data/prod/dist/{openobserve,vector}` 原子替换到 `data/prod/bin/`；安装 `meeting-logs@.service`（模板单元，实例 `openobserve` / `vector`）与 `/etc/logrotate.d/meeting-advisor`；**首次安装会先 `logrotate -f` 归档现有纯文本日志**（避免把历史以入库时间灌进来），然后启动并等待 `127.0.0.1:5080/logs/healthz`、`127.0.0.1:8686/health`；把二进制 sha256 与版本写到 `data/prod/log-platform-versions`。
+
+`logs-run.sh` 每次启动时把 `scripts/logs/vector.toml` 的 `@占位符@` 渲染到 `data/prod/vector/vector.toml`（600，含密码）——Vector 0.63 已不再做 `${ENV}` 配置插值。
 
 此时平台已可用：现有纯文本日志以「RAW」事件（只有 `message`、按文件名推断 `service`）进入 `app_logs` 流，应用**无需重启**即可全文检索。
 
@@ -102,7 +106,7 @@ scripts/logs-up.sh                         # 幂等：装 unit/logrotate、起�
 
 ### 4.5 验收清单
 
-1. `systemctl status 'meeting-logs@*'` 两个单元 active；`curl -s 127.0.0.1:8686/health` 返回 `OK`。
+1. `systemctl status 'meeting-logs@*'` 两个单元 active；`curl -s 127.0.0.1:8686/health` 返回 `{"ok":true}`；`curl -s 127.0.0.1:5080/logs/healthz` 返回 200。
 2. OpenObserve → Logs → 选流 `app_logs`：几秒内出现新事件，`service`/`level`/`message` 字段可筛。
 3. `tail -1 data/prod/logs/advisor.log` 是单行 JSON；运维台「日志」页六节点均可读（已渲染为 `时:分:秒.毫秒 级别 消息`）。
 4. 开一场测试会议后，运维台点「下载日志」：zip 内含 `README.txt`、`meta.json`、`transcript.json`、`timings.json`、各服务 `.log`、`all.jsonl`、`context-window.log`；`advisor.log` 覆盖 ingest → stt → 模型 → 排空全链路，且带 `session_id`。
@@ -112,7 +116,8 @@ scripts/logs-up.sh                         # 幂等：装 unit/logrotate、起�
 | 项目 | 操作 |
 |---|---|
 | 启停 | `sudo systemctl restart meeting-logs@openobserve` / `@vector`；全部停止 `scripts/logs-down.sh`（保留数据与日志文件） |
-| 升级 | 笔记本下载新版二进制 → scp 覆盖 `data/prod/dist/` → `scripts/logs-up.sh`（原子替换并重启）。OpenObserve 建议按季度或按需升级；回退=放回旧二进制再跑一次 |
+| 升级 | 笔记本下载新版二进制 → scp 覆盖 `data/prod/dist/` → `scripts/logs-up.sh`（原子替换并重启）。OpenObserve 建议按季度或按需升级；回退=放回旧二进制再跑一次。升级前先用 `scripts/logs-rehearsal.sh`（§8）预演 |
+| checkpoint | **不要删除 `data/prod/vector/`**：里面是每个日志文件的读取位置，删了会把现有文件从头重灌一遍（重复） |
 | 保留期 | `ZO_COMPACT_DATA_RETENTION_DAYS`（`prod.env` 的 `OPENOBSERVE_RETENTION_DAYS`，默认 60）；过期与小文件合并全自动，无需手工维护 |
 | 本地日志文件 | logrotate：daily / 200MB 触发 / 保留 14 份 / copytruncate + compress（`prod-run.sh` 用 `>>` 不重开文件，必须 copytruncate） |
 | 容量 | OpenObserve「Streams」页看 `app_logs` 压缩后大小；按 10 路并发估算 60 天约 5–10 GB |
@@ -132,7 +137,9 @@ scripts/logs-up.sh                         # 幂等：装 unit/logrotate、起�
 |---|---|
 | `logs-up.sh` 报 `Missing data/prod/bin/…` | 二进制未放到 `data/prod/dist/`（§4.2–4.3） |
 | `openobserve health check failed` | `journalctl -u meeting-logs@openobserve`：多为密码不符合复杂度、端口 5080 被占、`data/prod/openobserve` 权限 |
-| `vector health check failed` | `journalctl -u meeting-logs@vector`；`vector validate --config scripts/logs/vector.toml` 需在 `logs-run.sh` 同款环境下执行 |
+| `vector health check failed` | `journalctl -u meeting-logs@vector`；`data/prod/bin/vector validate --config-dir <含渲染后 vector.toml 的目录>` |
+| 平台停了一段时间后恢复，旧日志没进来 | 超过 `ZO_INGEST_ALLOWED_UPTO=72` 小时的事件被 OpenObserve 拒收（已实测）；本地文件仍在 `data/prod/logs/*.log.N`，需要时手工 grep |
+| 下载日志包与页面查询结果不一致 | 下载走 `_search?use_cache=false` 绕过 OpenObserve 结果缓存；页面上同一查询可能命中缓存，点「Refresh Cache & Run Query」 |
 | 事件只有 `message` 没有 `level` 等字段 | 该行不是 JSON（sherpa-onnx / 解释器输出），属预期；JSON 行从应用发布后才出现 |
 | `/logs/` 页面资源 404 | 子路径模式与该版本 OpenObserve 不匹配：把 nginx 改为 `location /logs/ { proxy_pass http://127.0.0.1:5080/; }`（剥前缀）并把 `logs-run.sh` 的 `ZO_BASE_URI` 去掉，二者成对切换；仍不行则退路为独立 server 块或 `ssh -L 5080:127.0.0.1:5080` |
 | 下载日志报 503 | `OPENOBSERVE_ROOT_EMAIL/PASSWORD` 未配置，重启 admin-site 后重试 |
@@ -173,7 +180,31 @@ SELECT * FROM app_logs WHERE commit = '508e1c3' ORDER BY _timestamp DESC LIMIT 1
 
 上限 5 万条 / 32 MB，超出截断并在 README 与 meta 标注。
 
-## 7. 本地开发
+## 7. 平台行为备忘（本机预演实测，Vector 0.63 / OpenObserve v1.2.0）
+
+- Vector **不再展开 `${ENV}`**：配置由 `logs-run.sh` 用 `@占位符@` 渲染。
+- OpenObserve `_json` 端点只接受**一个 JSON 数组**，拒绝 NDJSON（`trailing characters`）：Vector sink 用 `framing.method = "character_delimited"` + `,` 把批次拼成 `[{...},{...}]`。
+- 设置 `ZO_BASE_URI=/logs` 后，`/healthz` 与 `/api/...` **也在前缀之下**（`/logs/healthz`、`/logs/api/...`）；Vector、admin-site、`logs-up.sh` 健康检查都用带前缀的 URL（`OPENOBSERVE_URL`）。不设前缀（`OPENOBSERVE_BASE_URI=` 空值）时全部回到根路径。
+- `_search` 响应的 `total` 等于本页条数，不是总匹配数：翻页以「短页」为结束。
+- `_search` 默认命中**结果缓存**（`result_cache_ratio=100`），同一 SQL 会返回旧页；下载日志包必须带 `?use_cache=false`。
+- `ZO_INGEST_ALLOWED_UPTO=72` 生效：80 小时前的事件被拒收。
+- logrotate `copytruncate` 在 Linux（inotify）下 6/6 次**不丢不重**；`fingerprint.strategy = "device_and_inode"` 会丢行，保持默认 `checksum`。macOS 上 Vector 的文件监听本身不稳定，所以 macOS 不作为平台验证环境。
+- OpenObserve glibc 构建要求 glibc ≥ 2.39 → 一律用 musl 构建。
+- 资源实测：OpenObserve RSS ≈ 160 MB，Vector ≈ 50 MB（空闲）。
+
+## 8. 本地验证
+
+| 层次 | 怎么跑 | 覆盖 |
+|---|---|---|
+| 单测（无需二进制） | 常规全量测试中的 `integrations/test_log_platform.py`、各模块 `test_jsonlog.py`、admin-site `test_logbundle.py`/`test_logs_route.py` | 脚本渲染、占位符一致性、查询与打包逻辑 |
+| Linux 预演（Mac 可跑） | `scripts/logs-rehearsal.sh data/prod/dist-linux-arm64`（Apple Silicon；需本机有 Docker 与 `eclipse-temurin:17-jre-jammy` 镜像） | 真 `logs-run.sh` + 真 Vector + 真 OpenObserve：渲染、`vector validate`、`vector test`、入库、RAW 行、年龄限制、SQL、NDJSON 拒收 |
+| Linux 集成测试 | `python -m unittest discover -s integrations -p test_log_platform_live.py`（需 Linux + 两个二进制在 PATH） | 同上 + copytruncate 恰好一次 + admin-site 日志包对接真实搜索 API + 缓存绕过 |
+
+预演用 `data/prod/dist-linux-arm64/` 里的 linux-arm64 musl 构建（`openobserve-v1.2.0-linux-arm64-musl.tar.gz`、`vector-0.63.0-aarch64-unknown-linux-musl.tar.gz`），与 prod 的 amd64 构建同版本。
+
+仍需在 prod 首次安装时确认（本机无法模拟）：systemd 单元与 `systemctl enable`、logrotate 的每日定时、`prod-up.sh` 生成 nginx 配置后的 `/logs/` 访问与 WebSocket、真实服务的日志量。
+
+## 9. 本地开发
 
 本地栈（`scripts/local-up.sh`）同样输出 JSON 行到 `data/local/logs/`，不部署日志平台。快速阅读：
 

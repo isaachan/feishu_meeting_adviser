@@ -31,13 +31,16 @@ def sql_literal(value):
     return "'" + str(value).replace("'", "''") + "'"
 
 
+ORDER = 'ORDER BY _timestamp ASC, service ASC, message ASC'
+
+
 def session_query(session_id, *, with_field=True):
     literal = sql_literal(session_id)
     if with_field:
         where = f'session_id = {literal} OR str_match(message, {literal})'
     else:
         where = f'str_match(message, {literal})'
-    return f'SELECT * FROM {STREAM} WHERE {where} ORDER BY _timestamp ASC'
+    return f'SELECT * FROM {STREAM} WHERE {where} {ORDER}'
 
 
 def context_query(session_id, *, window_all=False, with_field=True):
@@ -47,7 +50,7 @@ def context_query(session_id, *, window_all=False, with_field=True):
         where += f' AND (session_id IS NULL OR session_id != {literal})'
     if not window_all:
         where += " AND level IN ('warning', 'error')"
-    return f'SELECT * FROM {STREAM} WHERE {where} ORDER BY _timestamp ASC'
+    return f'SELECT * FROM {STREAM} WHERE {where} {ORDER}'
 
 
 def time_window(session, now):
@@ -87,12 +90,13 @@ def _local(us):
 
 class SessionLogBundles:
     def __init__(self, openobserve, advisor, *, clock=time.time,
-                 max_events=MAX_EVENTS, max_bytes=MAX_BYTES):
+                 max_events=MAX_EVENTS, max_bytes=MAX_BYTES, page_size=PAGE):
         self.openobserve = openobserve
         self.advisor = advisor
         self.clock = clock
         self.max_events = max_events
         self.max_bytes = max_bytes
+        self.page_size = page_size
 
     def build(self, session_id, *, window_all=False):
         """Return ``(filename, zip_bytes)``; ``LookupError`` for an unknown session."""
@@ -180,24 +184,27 @@ class SessionLogBundles:
         return f'session-{session_id}-logs-{stamp:%Y%m%d-%H%M%S}.zip', buffer.getvalue()
 
     def _drain(self, make_sql, start_us, end_us):
-        """Page through one query within the caps; returns ``(events, truncated)``."""
-        events, size, offset, total = [], 0, 0, 0
+        """Page through one query until a short page; returns ``(events, truncated)``.
+
+        A page shorter than ``page_size`` is the end of the result set; hitting
+        a cap leaves truncation unknown, so it is reported conservatively.
+        """
+        events, size, offset = [], 0, 0
         while True:
             try:
-                hits, total = self.openobserve.search(make_sql(True), start_us, end_us,
-                                                      size=PAGE, offset=offset)
+                page = min(self.page_size, self.max_events - offset)
+                hits, _ = self.openobserve.search(make_sql(True), start_us, end_us,
+                                                  size=page, offset=offset)
             except OpenObserveError as exc:
                 if exc.code != 20004 or offset:
                     raise
-                hits, total = self.openobserve.search(make_sql(False), start_us, end_us,
-                                                      size=PAGE, offset=offset)
+                hits, _ = self.openobserve.search(make_sql(False), start_us, end_us,
+                                                  size=page, offset=offset)
             events.extend(hits)
             offset += len(hits)
             size += sum(len(str(hit.get('message') or '')) + 256 for hit in hits)
-            if not hits or offset >= self.max_events or size >= self.max_bytes:
+            if (len(hits) < self.page_size or offset >= self.max_events
+                    or size >= self.max_bytes):
                 break
-            if total and offset >= total:
-                break
-        truncated = bool(events) and (offset >= self.max_events or size >= self.max_bytes
-                                      or (bool(total) and offset < total))
+        truncated = offset >= self.max_events or size >= self.max_bytes
         return events, truncated

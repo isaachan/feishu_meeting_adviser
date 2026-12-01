@@ -40,13 +40,13 @@ class OpenObserveClientTests(unittest.TestCase):
             f'http://127.0.0.1:{self.server.server_address[1]}', org='ops',
             user='logs@example.com', password='s3cret')
 
-    def test_search_posts_sql_time_range_and_page_to_the_org(self):
+    def test_search_posts_sql_time_range_and_page_bypassing_the_cache(self):
         self.server.RequestHandlerClass.respond = (200, {'hits': [{'message': 'a'}], 'total': 1})
         hits, total = self.client.search('SELECT * FROM app_logs', 1_000, 2_000,
                                          size=500, offset=1500)
         self.assertEqual((hits, total), ([{'message': 'a'}], 1))
         path, authorization, body = self.calls[-1]
-        self.assertEqual(path, '/api/ops/_search')
+        self.assertEqual(path, '/api/ops/_search?use_cache=false')
         expected = base64.b64encode(b'logs@example.com:s3cret').decode()
         self.assertEqual(authorization, 'Basic ' + expected)
         self.assertEqual(body, {'query': {'sql': 'SELECT * FROM app_logs', 'start_time': 1_000,
