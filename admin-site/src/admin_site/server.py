@@ -1,4 +1,5 @@
-"""Admin-site HTTP server: advisor admin-face proxy + tail -f log streaming.
+"""Admin-site HTTP server: advisor admin-face proxy + tail -f log streaming +
+session log bundle downloads.
 
 stdlib only, mirroring advisor/bot service conventions: a ThreadingHTTPServer
 whose handler is closed over the injected advisor client and logs directory.
@@ -16,11 +17,12 @@ from urllib import parse
 from .advisor_client import AdvisorAdminClient, AdvisorApiError
 from .auth import STATE_TTL_S, AdminSessions, AuthClient, AuthNodeError
 from .logtail import LogFollower
+from .openobserve import OpenObserveError
 
 LOG = logging.getLogger(__name__)
 
 SERVICES = {'advisor': 'advisor.log', 'bot': 'bot.log', 'stt-server': 'stt.log',
-            'gateway': 'gateway.log', 'auth': 'auth.log'}
+            'gateway': 'gateway.log', 'auth': 'auth.log', 'admin-site': 'admin-site.log'}
 HEARTBEAT_S = 15.0
 MISSING_FILE_NOTE = '（日志文件不存在，等待创建…）'
 SESSION_COOKIE = 'admin_session'
@@ -39,7 +41,8 @@ LOGGED_OUT_PAGE = ('<!doctype html><meta charset="utf-8"><title>已退出</title
 def build_server(advisor: AdvisorAdminClient, logs_dir, *, admin_users, auth_client=None,
                  public_prefix='', session_ttl_s=28800, clock=time.time,
                  host='127.0.0.1', port=8390,
-                 static_dir: Path | None = None, bootstrap_bytes=65536, poll_s=0.5):
+                 static_dir: Path | None = None, bootstrap_bytes=65536, poll_s=0.5,
+                 log_bundles=None):
     allowed_users = frozenset(str(user).strip().lower() for user in admin_users
                               if str(user).strip())
     if not allowed_users:
@@ -215,6 +218,37 @@ def build_server(advisor: AdvisorAdminClient, logs_dir, *, admin_users, auth_cli
             self.end_headers()
             self.wfile.write(body)
 
+        def _reply_download(self, filename, body):
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/zip')
+            self.send_header('Content-Disposition', f'attachment; filename="{filename}"')
+            self.send_header('Content-Length', str(len(body)))
+            self.send_header('Cache-Control', 'no-store')
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _session_logs(self, session_id, *, window_all):
+            bundles = getattr(self.server, 'log_bundles', None)
+            if bundles is None:
+                self._reply_json(503, {'error': {
+                    'code': 'logs_platform_unconfigured',
+                    'message': '日志平台未配置：请设置 OPENOBSERVE_ROOT_EMAIL/PASSWORD'}})
+                return
+            try:
+                filename, body = bundles.build(session_id, window_all=window_all)
+            except LookupError:
+                self._reply_json(404, {'error': {'code': 'not_found', 'message': 'unknown session'}})
+                return
+            except AdvisorApiError as exc:
+                self._reply_json(exc.status, exc.payload)
+                return
+            except OpenObserveError as exc:
+                LOG.warning('session log bundle failed: session=%s %s', session_id, exc)
+                self._reply_json(502, {'error': {
+                    'code': exc.code, 'message': f'日志平台查询失败：{exc.message or exc.code}'}})
+                return
+            self._reply_download(filename, body)
+
         def _discard_body(self):
             length = self.headers.get('Content-Length')
             try:
@@ -279,6 +313,10 @@ def build_server(advisor: AdvisorAdminClient, logs_dir, *, admin_users, auth_cli
             elif parsed.path.startswith('/api/sessions/') and parsed.path.endswith('/timings'):
                 session_id = parsed.path[len('/api/sessions/'):-len('/timings')]
                 self._proxy(lambda: advisor.admin_session_timings(session_id))
+            elif parsed.path.startswith('/api/sessions/') and parsed.path.endswith('/logs.zip'):
+                session_id = parsed.path[len('/api/sessions/'):-len('/logs.zip')]
+                window_all = parse.parse_qs(parsed.query).get('window', ['0'])[0] == '1'
+                self._session_logs(session_id, window_all=window_all)
             elif parsed.path == '/api/supervisors':
                 self._proxy(advisor.admin_supervisors)
             elif parsed.path == '/api/config':
@@ -357,10 +395,12 @@ def build_server(advisor: AdvisorAdminClient, logs_dir, *, admin_users, auth_cli
     class Server(ThreadingHTTPServer):
         daemon_threads = True
         admin_sessions: AdminSessions
+        log_bundles = None
 
         def handle_error(self, *args):
             pass
 
     server = Server((host, port), Handler)
     server.admin_sessions = sessions
+    server.log_bundles = log_bundles
     return server

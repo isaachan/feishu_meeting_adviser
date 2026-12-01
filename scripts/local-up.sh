@@ -104,7 +104,7 @@ start bot     -    env BOT_APP_ID="$BOT_APP_ID" BOT_APP_SECRET="$BOT_APP_SECRET"
                      no_proxy="$BOT_NO_PROXY" NO_PROXY="$BOT_NO_PROXY" \
   "$VENV/bin/bot" serve --advisor-url http://127.0.0.1:8380 --database "$DATA/bot/dialogue.sqlite3"
 
-start admin   8390 "$VENV/bin/admin-site" serve --advisor-url http://127.0.0.1:8380 \
+start admin-site 8390 "$VENV/bin/admin-site" serve --advisor-url http://127.0.0.1:8380 \
   --logs-dir "$DATA/logs" --host 127.0.0.1 --port 8390
 
 echo
@@ -114,6 +114,6 @@ echo "  stt:     ws://$HOST_IP:8392   health http://$HOST_IP:8393"
 echo "  gateway: http://$HOST_IP:8377"
 echo "  advisor: http://$HOST_IP:8380  ingest $INGEST_URL"
 echo "  bot: 飞书长连接（无监听端口）"
-echo "  admin:  http://127.0.0.1:8390  （运维台：会话列表/手工停止 + 五节点日志流）"
+echo "  admin:  http://127.0.0.1:8390  （运维台：会话列表/手工停止/会话日志包 + 六节点日志流）"
 echo "  GUI:    $VENV/bin/gui   （服务器地址填 http://127.0.0.1:8380）"
 echo "日志：$DATA/logs/   停止：scripts/local-down.sh"

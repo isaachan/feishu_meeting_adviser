@@ -199,10 +199,10 @@ class BasicTests(AdminSiteBase):
             self.assertIn(path, html)
             self.assertNotIn('/' + path, html)
 
-    def test_services_lists_five_with_existence(self):
+    def test_services_lists_six_with_existence(self):
         status, body, _ = self.get('/api/services')
         keys = [s['key'] for s in body['services']]
-        self.assertEqual(keys, ['advisor', 'bot', 'stt-server', 'gateway', 'auth'])
+        self.assertEqual(keys, ['advisor', 'bot', 'stt-server', 'gateway', 'auth', 'admin-site'])
         by_key = {s['key']: s for s in body['services']}
         self.assertTrue(by_key['advisor']['exists'])
         self.assertEqual(by_key['advisor']['size'], len('line-1\nline-2\n'.encode()))

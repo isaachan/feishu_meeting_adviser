@@ -224,6 +224,7 @@ async function loadSessions(manual) {
       `<td>${endText}</td>` +
       `<td class="ops"><button class="btn" data-export="${s.session_id}">导出文字记录</button>` +
       `<button class="btn" data-timings="${s.session_id}">耗时</button>` +
+      `<button class="btn" data-logs="${s.session_id}">下载日志</button>` +
       (endable ? `<button class="btn danger" data-end="${s.session_id}" ` +
         `data-title="${escapeHtml(s.title || s.session_id)}">结束</button>` : '') + '</td>';
     tbody.appendChild(tr);
@@ -237,6 +238,9 @@ async function loadSessions(manual) {
   }
   for (const btn of tbody.querySelectorAll('button[data-timings]')) {
     btn.onclick = () => exportTimings(btn.dataset.timings);
+  }
+  for (const btn of tbody.querySelectorAll('button[data-logs]')) {
+    btn.onclick = () => downloadLogs(btn.dataset.logs, btn);
   }
 }
 
@@ -309,6 +313,30 @@ async function exportTranscript(id, format) {
   link.click();
   URL.revokeObjectURL(link.href);
   banner('ok', `已导出 ${id} 文字记录（${records.length} 条，${format.toUpperCase()}）`);
+}
+
+async function downloadLogs(id, btn) {
+  btn.disabled = true;
+  try {
+    const resp = await fetch(`api/sessions/${encodeURIComponent(id)}/logs.zip`);
+    if (!resp.ok) {
+      let message = resp.statusText;
+      try { message = (await resp.json()).error.message; } catch (err) {}
+      throw new Error(message);
+    }
+    const disposition = resp.headers.get('Content-Disposition') || '';
+    const name = /filename="([^"]+)"/.exec(disposition);
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(await resp.blob());
+    link.download = name ? name[1] : `session-${id}-logs.zip`;
+    link.click();
+    URL.revokeObjectURL(link.href);
+    banner('ok', `已下载 ${id} 的会话日志包`);
+  } catch (err) {
+    banner('err', '下载会话日志失败：' + err.message);
+  } finally {
+    btn.disabled = false;
+  }
 }
 
 async function exportTimings(id) {
@@ -465,8 +493,8 @@ async function saveIdleTimeout() {
 }
 
 /* ---------------- logs ---------------- */
-const KEYS = ['advisor', 'gateway', 'stt-server', 'bot', 'auth'];
-let currentKey = null, source = null, paused = false, pending = [];
+const KEYS = ['advisor', 'gateway', 'stt-server', 'bot', 'auth', 'admin-site'];
+let currentKey = null, source = null, paused = false, pending = [], logBuffer = '';
 
 function buildLogTabs() {
   const tabs = $('log-tabs');
@@ -496,25 +524,47 @@ async function markServices() {
 
 function setLogState(text) { $('log-state').textContent = text; }
 
+function renderLogLine(line) {
+  try {
+    const record = JSON.parse(line);
+    if (record && typeof record.message === 'string') {
+      const time = new Date(record['@timestamp']);
+      const stamp = isNaN(time) ? '' : time.toLocaleTimeString('zh-CN', { hour12: false })
+        + '.' + String(time.getMilliseconds()).padStart(3, '0');
+      let text = `${stamp} ${(record.level || '-').toUpperCase().padEnd(8)} ${record.message}`;
+      for (const key of ['session_id', 'source', 'request_id', 'job_id']) {
+        if (record[key] && !record.message.includes(record[key])) text += ` ${key}=${record[key]}`;
+      }
+      if (record.exception) {
+        text += '\n' + record.exception.split('\n').map((l) => '    ' + l).join('\n');
+      }
+      return text + '\n';
+    }
+  } catch (err) {}
+  return line + '\n';
+}
+
 function appendLog(text) {
   if (paused) { pending.push(text); if (pending.length > 2000) pending.shift(); return; }
-  const pane = $('log-pane');
-  pane.appendChild(document.createTextNode(text));
+  logBuffer += text;
+  const lines = logBuffer.split('\n');
+  logBuffer = lines.pop();
+  if (!lines.length) return;
+  $('log-pane').appendChild(document.createTextNode(lines.map(renderLogLine).join('')));
   if ($('autoscroll').checked) $('log-box').scrollTop = $('log-box').scrollHeight;
 }
 
 function flushPending() {
-  for (const text of pending) {
-    $('log-pane').appendChild(document.createTextNode(text));
-  }
+  const chunks = pending;
   pending = [];
-  if ($('autoscroll').checked) $('log-box').scrollTop = $('log-box').scrollHeight;
+  for (const text of chunks) appendLog(text);
 }
 
 function selectLog(key) {
   if (source) { source.close(); source = null; }
   currentKey = key;
   pending = [];
+  logBuffer = '';
   $('log-pane').textContent = '';
   for (const btn of document.querySelectorAll('#log-tabs button'))
     btn.classList.toggle('active', btn.dataset.key === key);
@@ -575,7 +625,7 @@ $('pause').onclick = () => {
   $('pause').textContent = paused ? '继续' : '暂停';
   if (!paused) flushPending();
 };
-$('clear').onclick = () => { $('log-pane').textContent = ''; pending = []; };
+$('clear').onclick = () => { $('log-pane').textContent = ''; pending = []; logBuffer = ''; };
 for (const btn of document.querySelectorAll('#export-menu button')) {
   btn.onclick = () => {
     const id = exportSessionId;
