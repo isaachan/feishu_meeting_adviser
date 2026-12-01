@@ -9,7 +9,7 @@ from uuid import NAMESPACE_URL, uuid5
 from zoneinfo import ZoneInfo
 
 from .advisor_client import AdvisorApiError
-from .cards import action, navigation, view
+from .cards import action, navigation, plain, plain_text, view
 from .commands import CommandError, parse_meeting_reference
 from .jsonlog import log_context
 from .model import ModelUnavailable
@@ -139,9 +139,15 @@ class BotService:
             )
             return {"type": "warning", "content": str(exc)}
 
-    def _send(self, card, actor, scope, *, reply_to="", delivery_id=""):
-        identifier = self.store.save_card(scope, actor, card)
-        message = OutboundMessage.from_view(card, delivery_id=delivery_id)
+    def _send(self, content, actor, scope, *, reply_to="", delivery_id=""):
+        if content.get("plain"):
+            identifier = ""
+            message = OutboundMessage(
+                plain_text(content), "text", delivery_id=delivery_id
+            )
+        else:
+            identifier = self.store.save_card(scope, actor, content)
+            message = OutboundMessage.from_view(content, delivery_id=delivery_id)
         if self.transport is None:
             raise RuntimeError("no IM transport")
         mid = (
@@ -149,7 +155,8 @@ class BotService:
             if reply_to
             else self.transport.send_dm(actor, message)
         )
-        self.store.bind_message(identifier, mid)
+        if identifier:
+            self.store.bind_message(identifier, mid)
         return mid
 
     def process_once(self):

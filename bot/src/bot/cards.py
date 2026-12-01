@@ -27,6 +27,21 @@ def view(title, text="", *, items=None, actions=None):
     }
 
 
+def plain(title, text=""):
+    """A status/result message rendered as a plain text message, not a card."""
+    return {
+        "title": title,
+        "text": text,
+        "items": [],
+        "actions": [],
+        "plain": True,
+    }
+
+
+def plain_text(value):
+    return "\n".join(part for part in (value["title"], value.get("text", "")) if part)
+
+
 def _button(item):
     result = {
         "tag": "button",

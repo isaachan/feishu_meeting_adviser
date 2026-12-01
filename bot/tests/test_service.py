@@ -5,6 +5,7 @@ import threading
 import unittest
 
 from bot.advisor_client import AdvisorApiError
+from bot.cards import plain
 from bot.commands import CommandError, parse_meeting_reference
 from bot.model import Intent, ModelUnavailable
 from bot.runtime import DialogueStore
@@ -341,6 +342,17 @@ class BotServiceTests(unittest.TestCase):
         message = self.say("如何订阅")
         self.assertEqual(message.msg_format, "markdown")
         self.assertIn("**说明**", message.view["text"])
+
+    def test_plain_message_sends_text_and_persists_no_card(self):
+        self.bot._send(
+            plain("操作已过期", "请刷新后重试。"), "ou_A", self.bot.scope("ou_A")
+        )
+        message = self.transport.dms[-1][1]
+        self.assertEqual(message.msg_format, "text")
+        self.assertEqual(str(message), "操作已过期\n请刷新后重试。")
+        self.assertEqual(
+            self.store.db.execute("SELECT count(*) FROM cards").fetchone()[0], 0
+        )
 
 
 class MeetingReferenceTests(unittest.TestCase):
