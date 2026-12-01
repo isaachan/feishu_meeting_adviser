@@ -22,8 +22,22 @@ for helper in sck_capture macos_mute; do
         -o "$helpers/$helper"
 done
 
+# PyInstaller needs an .icns for the macOS app bundle. Keep every size derived
+# from the shared transparent PNG so Finder and the app switcher match the UI.
+iconset=$gui/build/MeetingAdvisor.iconset
+mkdir -p "$iconset"
+for size in 16 32 128 256 512; do
+    sips -z "$size" "$size" "$root/assets/icon.png" \
+        --out "$iconset/icon_${size}x${size}.png" >/dev/null
+    double=$((size * 2))
+    sips -z "$double" "$double" "$root/assets/icon.png" \
+        --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
+done
+iconutil -c icns "$iconset" -o "$gui/build/MeetingAdvisor.icns"
+
 "$venv/bin/python" -m PyInstaller --noconfirm --clean --onedir --windowed \
     --name MeetingAdvisor \
+    --icon "$gui/build/MeetingAdvisor.icns" \
     --distpath "$gui/dist/macos" --workpath "$gui/build/pyinstaller" \
     --specpath "$gui/build" \
     --collect-all sounddevice --collect-all keyring \
@@ -42,6 +56,10 @@ app=$gui/dist/macos/MeetingAdvisor.app
     "$app/Contents/Info.plist" 2>/dev/null || true
 /usr/libexec/PlistBuddy -c \
     'Add :NSMicrophoneUsageDescription string 会参谋采集会议音频（本机麦克风，跟随飞书静音状态）' \
+    "$app/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c 'Delete :CFBundleDisplayName' \
+    "$app/Contents/Info.plist" 2>/dev/null || true
+/usr/libexec/PlistBuddy -c 'Add :CFBundleDisplayName string 会参谋' \
     "$app/Contents/Info.plist"
 
 arch=$(uname -m)
