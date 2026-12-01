@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import Callable
 import math
 import secrets
 import time
@@ -74,7 +75,8 @@ class ReplayRun:
                  settle_timeout_s: float = 260.0,
                  poll_s: float = 0.2,
                  keepalive_s: float = 30.0,
-                 advisor_extra_args: tuple[str, ...] = ()):
+                 advisor_extra_args: tuple[str, ...] = (),
+                 on_progress: Callable[[dict], None] | None = None):
         self.stack = stack
         self.transcript = transcript
         self.options = ReplayOptions(
@@ -101,6 +103,7 @@ class ReplayRun:
         self._ingest_ended = False
         self._last_keepalive = time.monotonic()
         self._snapshots: dict[str, dict] = {}
+        self.on_progress = on_progress
 
     @property
     def human_turns(self):
@@ -244,6 +247,7 @@ class ReplayRun:
             self._ensure_alive()
             self._pump_ingest()
             self._keepalive()
+            self._emit_progress()
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return
@@ -268,6 +272,7 @@ class ReplayRun:
                 return
             self._pump_ingest()
             self._keepalive()
+            self._emit_progress()
             time.sleep(self.options.poll_s)
         raise ReplayTimeout(
             f'captions did not land: {dict(expected)}; log={self.advisor_log}\n'
@@ -288,6 +293,7 @@ class ReplayRun:
             except ResultError:
                 state, jobs = None, []
             self._remember_snapshots(jobs)
+            self._emit_progress()
             if state is not None:
                 active = [job for job in jobs if not job.settled]
                 if (state.generation <= state.decided_generation
@@ -352,12 +358,16 @@ class ReplayRun:
         if self.session_id is None:
             raise ReplayError('run has no session')
         try:
-            state = read_session(self.advisor_db, self.session_id)
-            jobs = read_jobs(self.advisor_db, self.session_id)
-            material = read_material(self.advisor_db, self.session_id)
-            records = read_records(self.advisor_db, self.session_id)
+            return self._current_result()
         except ResultError as exc:
             raise ReplayError(str(exc)) from None
+
+    def _current_result(self) -> ReplayResult:
+        assert self.session_id is not None
+        state = read_session(self.advisor_db, self.session_id)
+        jobs = read_jobs(self.advisor_db, self.session_id)
+        material = read_material(self.advisor_db, self.session_id)
+        records = read_records(self.advisor_db, self.session_id)
         jobs = [replace(job, snapshot=self._snapshots.get(job.job_id, job.snapshot))
                 for job in jobs]
         return ReplayResult(
@@ -365,6 +375,25 @@ class ReplayRun:
             meeting_no=self.meeting_no, transcript=self.transcript,
             session_state=state, jobs=jobs, records=records,
             material=material, advisor_log=str(self.advisor_log))
+
+    def progress(self) -> dict | None:
+        """Live partial result, or None if the session is not readable yet."""
+        if self.session_id is None:
+            return None
+        try:
+            return self._current_result().to_dict()
+        except ResultError:
+            return None
+
+    def _emit_progress(self):
+        if self.on_progress is None:
+            return
+        try:
+            payload = self.progress()
+            if payload is not None:
+                self.on_progress(payload)
+        except Exception:  # noqa: BLE001 - progress is best-effort
+            pass
 
     def run_auto(self) -> ReplayResult:
         if self.options.mode != 'auto':

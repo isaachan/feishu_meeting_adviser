@@ -49,6 +49,7 @@ class Runner:
             if self._state in ACTIVE:
                 raise WebError(409, 'run_active', '已有重放正在运行')
             run = ReplayRun(self.stack, transcript, mode=mode, owner=self.owner)
+            run.on_progress = lambda payload: self._publish_progress(run, payload)
             self._run = run
             self._state = 'opening'
             self._mode = mode
@@ -66,6 +67,15 @@ class Runner:
     def snapshot(self) -> dict:
         with self._lock:
             return self._snapshot_locked()
+
+    def _publish_progress(self, run: ReplayRun, payload: dict):
+        with self._lock:
+            if self._run is not run:
+                return
+            self._result = payload
+            session_id = payload.get('session_id')
+            if isinstance(session_id, str) and session_id:
+                self._session_id = session_id
 
     def _snapshot_locked(self) -> dict:
         return {

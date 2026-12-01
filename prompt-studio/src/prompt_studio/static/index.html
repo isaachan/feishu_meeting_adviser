@@ -280,17 +280,33 @@ function renderRun(run) {
     el('span', { text: `run: ${run.run_id || '-'}` }),
     el('span', { text: `session: ${run.session_id || '-'}` }),
   );
-  if (run.result) renderResult(run.result);
+  if (run.result) renderResult(run.result, active);
+  else renderEmptyResult(active);
 }
 
-function renderResult(result) {
+function renderEmptyResult(active) {
   const root = $('result');
+  root.className = 'muted';
+  root.replaceChildren(el('div', {
+    text: active ? '运行中…结果将实时更新' : '尚无结果',
+  }));
+}
+
+function renderResult(result, active) {
+  const root = $('result');
+  root.className = '';
   const complete = (result.jobs || []).filter((job) => job.state === 'complete');
   const replies = (result.records || []).filter((record) => record.type === 'llm');
+  const sessionState = result.session_state;
+  const gen = sessionState
+    ? el('span', { text: `gen: ${sessionState.decided_generation}/${sessionState.generation}` })
+    : null;
   const head = el('div', { class: 'stat' },
+    el('span', { text: active ? 'live' : 'final' }),
     el('span', { text: `jobs=${(result.jobs || []).length}` }),
     el('span', { text: `complete=${complete.length}` }),
     el('span', { text: `replies=${replies.length}` }),
+    gen,
     el('span', { text: `session=${result.session_id}` }),
     el('span', { text: `meeting=${result.meeting_no}` }),
   );

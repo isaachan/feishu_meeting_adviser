@@ -44,5 +44,32 @@ class PumpWiringTests(unittest.TestCase):
         self.assertIn('ingest connection lost', str(caught.exception))
 
 
+class ProgressTests(unittest.TestCase):
+    def test_progress_is_none_before_session(self):
+        run = make_run()
+        self.assertIsNone(run.progress())
+        run.on_progress = lambda payload: self.fail('callback should not run')
+        run._emit_progress()
+
+    def test_emit_progress_publishes_partial_result(self):
+        run = make_run()
+        run.session_id = 'sess-1'
+        seen = []
+        run.on_progress = seen.append
+        with mock.patch.object(run, '_current_result') as current:
+            current.return_value.to_dict.return_value = {'session_id': 'sess-1'}
+            run._emit_progress()
+        self.assertEqual(seen, [{'session_id': 'sess-1'}])
+
+    def test_progress_callback_errors_are_swallowed(self):
+        run = make_run()
+        run.session_id = 'sess-1'
+        run.on_progress = mock.Mock(side_effect=RuntimeError('boom'))
+        with mock.patch.object(run, '_current_result') as current:
+            current.return_value.to_dict.return_value = {'session_id': 'sess-1'}
+            run._emit_progress()
+        run.on_progress.assert_called_once()
+
+
 if __name__ == '__main__':
     unittest.main()
