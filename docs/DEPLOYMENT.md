@@ -124,7 +124,7 @@ scripts/prod-down.sh --drain --timeout 600
 | admin-site | `127.0.0.1:8390`（nginx 反代）；浏览器 `http://meeting-advisor.nioint.com/admin`，飞书 OAuth 登录 + `ADMIN_USERS` 白名单 |
 | auth、advisor API、STT、STT health、gateway | 分别为 localhost 的 `8381`、`8380`、`8392`、`8393`、`8377` |
 
-数据在 `data/prod/`，日志在 `data/prod/logs/`，admin-site 从该目录读取五个服务日志。服务状态也可用 `systemctl status meeting-advisor@advisor` 查看；启动器故障可用 `journalctl -u meeting-advisor@advisor` 排查。日志文件需要按服务器运维策略定期轮转；备份 advisor 数据库和 auth 凭据时先停服务，并保护备份文件。
+数据在 `data/prod/`，日志在 `data/prod/logs/`（自 T20 起为**每行一个 JSON 对象**，字段契约见 [LOGGING](LOGGING.md) §2），admin-site 从该目录读取六个服务日志并渲染为可读行。服务状态也可用 `systemctl status meeting-advisor@advisor` 查看；启动器故障可用 `journalctl -u meeting-advisor@advisor` 排查。日志文件由 logrotate 轮转（daily / 200MB / 保留 14 份 / copytruncate，随日志平台安装）；备份 advisor 数据库和 auth 凭据时先停服务，并保护备份文件。
 
 各服务初始版本均为 `0.1.0`，版本唯一来源为对应组件的 `pyproject.toml`。修改组件时递增其版本，提交后重新部署；`prod-up.sh` 会打印每个服务的已安装版本，也可执行例如 `.venv-prod/advisor/bin/advisor --version`。`deployed-commit` 与版本一起用于定位部署代码。
 
@@ -136,3 +136,12 @@ scripts/prod-down.sh --drain --timeout 600
 部署前在 `scripts/prod.env` 设置独立的 `BOT_LLM_BASE_URL`、`BOT_LLM_MODEL`、`BOT_LLM_API_KEY`，供应商需支持 tools/tool_calls；不会复用 OPENCODE_AUTH。生产 Bot 数据路径为 `data/prod/bot/dialogue.sqlite3`，父目录 700、文件 600。备份 advisor 数据库和 Bot 数据库；advisor 启动自动迁移至 schema 14。迁移后不要直接启动只支持旧 schema 的 advisor，回滚需恢复匹配的备份。
 
 飞书自建应用另需在回调配置中开启卡片回传交互长连接，并发布应用版本；普通消息事件订阅保持长连接。部署后实际走查列表 item 入会、授权后继续、订阅审批、暂停／恢复、最终停止和 Markdown reply。完整新行为与数据边界见 [BOT_DIALOGUE.md](BOT_DIALOGUE.md)。代码落地不代表已经配置真实供应商或完成生产发布。
+
+## 8. 日志平台（OpenObserve + Vector，2026-12-01）
+
+同机新增两个 systemd 单元 `meeting-logs@openobserve` / `meeting-logs@vector`，由 `scripts/logs-up.sh` / `logs-down.sh` 管理，**独立于 §7.2 的应用发布**（`prod-up.sh` / `prod-down.sh` 不碰它们，发布期间日志照常采集）。服务器不能访问 GitHub Release，二进制在笔记本下载后 scp 到 `data/prod/dist/`；完整步骤、字段契约、运维与排查见 [LOGGING.md](LOGGING.md)。
+
+- `prod.env` 新增 `OPENOBSERVE_ROOT_EMAIL` / `OPENOBSERVE_ROOT_PASSWORD`（首次启动创建 OpenObserve root 用户；admin-site 与 Vector 复用），可选 `OPENOBSERVE_RETENTION_DAYS`（默认 60）。
+- nginx 配置（由 `prod-up.sh` 生成）新增 `location /logs/`：浏览器访问 `http://meeting-advisor.nioint.com/logs/`。
+- 首次上线顺序：① scp 二进制、补 `prod.env`、`scripts/logs-up.sh`（现有纯文本日志立即可检索，应用不用重启）；② 按 §7.2 发布应用（JSON 日志、`/logs/` 反代、运维台「下载日志」按钮）。
+- 运维台新增「下载日志」：按会话打包全部服务日志 + transcript/timings + 时间窗内 warning/error 上下文（`?window=1` 带全部上下文）。
