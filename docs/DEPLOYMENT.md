@@ -109,7 +109,7 @@ scripts/prod-down.sh --drain       # 结束会话并等待排空，默认最多 
 scripts/prod-down.sh --drain --timeout 600
 ```
 
-`prod-up.sh` 要求服务已停止且 Git 已跟踪文件无未提交变更；创建六个独立虚拟环境 `.venv-prod/<组件>`、重新安装组件，生成并启用 `meeting-advisor@<组件>.service`，安装 nginx 规则，按依赖顺序启动并检查健康状态。bot 无健康端口，脚本只能确认进程存活，飞书连接需结合日志和消息实测。部署成功后 `data/prod/deployed-commit` 保存 Git commit。若中途失败，检查日志并运行 `prod-down.sh` 后重试。
+`prod-up.sh` 要求服务已停止且 Git 已跟踪文件无未提交变更；创建六个独立虚拟环境 `.venv-prod/<组件>`、把共享内核 `shared/` 与组件从同一 commit 一并安装、生成并启用 `meeting-advisor@<组件>.service`，安装 nginx 规则，按依赖顺序启动并检查健康状态。bot 无健康端口，脚本只能确认进程存活，飞书连接需结合日志和消息实测。部署成功后 `data/prod/deployed-commit` 保存 Git commit。若中途失败，检查日志并运行 `prod-down.sh` 后重试。
 
 `--drain` 调用 advisor 运维 API 结束现有会话，保持 bot 运行以投递 outbox，并等待会话排空；然后停止 bot、复查会话，再按相反顺序停止服务。超时或请求失败时保留服务运行；停止 bot 后复查如发现新会话，则恢复 bot 并报错。排空依赖 STT、gateway、bot 的在途任务和 outbox；遇到无法排空的会话应排查原因。不要在有活动会话时直接 `systemctl stop` advisor。停止服务不会删除数据，也不会停止 nginx。
 
@@ -126,7 +126,7 @@ scripts/prod-down.sh --drain --timeout 600
 
 数据在 `data/prod/`，日志在 `data/prod/logs/`（自 T20 起为**每行一个 JSON 对象**，字段契约见 [LOGGING](LOGGING.md) §2），admin-site 从该目录读取六个服务日志并渲染为可读行。服务状态也可用 `systemctl status meeting-advisor@advisor` 查看；启动器故障可用 `journalctl -u meeting-advisor@advisor` 排查。日志文件由 logrotate 轮转（daily / 200MB / 保留 14 份 / copytruncate，随日志平台安装）；备份 advisor 数据库和 auth 凭据时先停服务，并保护备份文件。
 
-各服务初始版本均为 `0.1.0`，版本唯一来源为对应组件的 `pyproject.toml`。修改组件时递增其版本，提交后重新部署；`prod-up.sh` 会打印每个服务的已安装版本，也可执行例如 `.venv-prod/advisor/bin/advisor --version`。`deployed-commit` 与版本一起用于定位部署代码。
+各服务初始版本均为 `0.1.0`，版本唯一来源为对应组件的 `pyproject.toml`。修改组件时递增其版本，提交后重新部署；`prod-up.sh` 会打印每个服务的已安装版本，也可执行例如 `.venv-prod/advisor/bin/advisor --version`。`deployed-commit` 与版本一起用于定位部署代码。共享内核 `meeting-shared` 的版本在 `shared/pyproject.toml` 独立维护；它与服务同批安装，无需在服务里锁版本。
 
 切换域名时，修改已有 `scripts/prod.env` 的 `PUBLIC_BASE_URL` 和 `INGEST_URL`，同步更新飞书回调配置及 GUI 服务器地址，停机后重新部署；需要 HTTPS 时还需配置 nginx TLS 和证书，并同步更新客户端地址。
 

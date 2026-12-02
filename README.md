@@ -38,12 +38,13 @@
 ├── llm-gateway/           # 模型执行网关（自旧 llm-gateway 平移）
 ├── gui/             # laptop 端 GUI 客户端
 ├── prompt-studio/         # 提示词/模型本地重放与 Web UI（开发工具）
+├── shared/                # 技术共享内核（meeting-shared：jsonlog 等横切基础设施）
 ├── integrations/          # 跨模块集成测试床
 ├── scripts/               # 本地全栈起停（local-up.sh / local-down.sh）
 └── data/                  # 运行时数据（不入库）
 ```
 
-每个模块独立配置、环境、测试与 `pyproject.toml`；模块间只经书面契约（WebSocket / HTTP）交接，不导入彼此源码——沿用已验证的模块独立原则。
+每个模块独立配置、环境、测试与 `pyproject.toml`；模块间只经书面契约（WebSocket / HTTP）交接，不导入彼此源码——沿用已验证的模块独立原则。唯一例外是 `shared/`（`meeting-shared`）：只放无领域语义的技术横切代码（如日志），各服务依赖它；领域对象（错误、状态机、契约）仍归属各自服务，不进入共享内核。
 
 ## 从方案 B 平移时的资产地图
 

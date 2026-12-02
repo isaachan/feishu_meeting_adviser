@@ -21,7 +21,7 @@ admin ───┘                                              admin-site「下
 
 ## 2. 日志字段契约
 
-六个服务（advisor、bot、auth、stt-server、llm-gateway、admin-site）经各自的 `jsonlog.py`（字节一致，`integrations/test_log_platform.py` 守护）把 stdlib logging 渲染为**一行一个 JSON 对象**，追加到 `data/prod/logs/<svc>.log`（`prod-run.sh` 的重定向不变）。
+六个服务（advisor、bot、auth、stt-server、llm-gateway、admin-site）统一由共享内核 `meeting-shared` 提供 `jsonlog`，把 stdlib logging 渲染为**一行一个 JSON 对象**，追加到 `data/prod/logs/<svc>.log`（`prod-run.sh` 的重定向不变）。各服务在同一仓库、同一 commit 下与 `shared/` 一起安装，`integrations/test_log_platform.py` 守护“无本地拷贝、都依赖 meeting-shared”。
 
 | 字段 | 说明 |
 |---|---|
@@ -203,7 +203,7 @@ SELECT * FROM app_logs WHERE commit = '508e1c3' ORDER BY _timestamp DESC LIMIT 1
 
 | 层次 | 怎么跑 | 覆盖 |
 |---|---|---|
-| 单测（无需二进制） | 常规全量测试中的 `integrations/test_log_platform.py`、各模块 `test_jsonlog.py`、admin-site `test_logbundle.py`/`test_logs_route.py` | 脚本渲染、占位符一致性、查询与打包逻辑 |
+| 单测（无需二进制） | 常规全量测试中的 `integrations/test_log_platform.py`、`shared/tests/test_jsonlog.py`、admin-site `test_logbundle.py`/`test_logs_route.py` | 脚本渲染、占位符一致性、查询与打包逻辑 |
 | Linux 预演（Mac 可跑） | `scripts/logs-rehearsal.sh data/prod/dist-linux-arm64`（Apple Silicon；需本机有 Docker 与 `eclipse-temurin:17-jre-jammy` 镜像） | 真 `logs-run.sh` + 真 Vector + 真 OpenObserve：渲染、`vector validate`、`vector test`、入库、RAW 行、年龄限制、SQL、NDJSON 拒收 |
 | Linux 集成测试 | `python -m unittest discover -s integrations -p test_log_platform_live.py`（需 Linux + 两个二进制在 PATH） | 同上 + copytruncate 恰好一次 + admin-site 日志包对接真实搜索 API + 缓存绕过 |
 
