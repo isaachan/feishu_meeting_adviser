@@ -32,6 +32,10 @@ if [ ! -x "$VENV/bin/python" ]; then
   python3 -m venv "$VENV"
   "$VENV/bin/pip" install --quiet --timeout 60 --retries 2 --upgrade pip
 fi
+if ! ls "$VENV/lib/"*"/site-packages/__editable__.meeting_shared"*-*.pth >/dev/null 2>&1; then
+  echo "[setup] 安装模块 meeting-shared …"
+  "$VENV/bin/pip" install --timeout 60 --retries 2 -e "$ROOT/shared"
+fi
 for m in auth stt-server llm-gateway advisor bot recorder admin-site; do
   marker="$VENV/lib/"*"/site-packages/__editable__.${m//-/_}"*-*.pth
   if ! ls $~marker >/dev/null 2>&1; then
