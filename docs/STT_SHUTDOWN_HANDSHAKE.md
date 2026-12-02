@@ -1,6 +1,6 @@
 # advisor / STT 停机握手修复方案
 
-状态：待实施。范围为 advisor 与 stt-server 之间的流式识别停机收尾。
+状态：**已实施（2026-12-02，advisor 0.1.6 → 0.1.7）**。范围为 advisor 与 stt-server 之间的流式识别停机收尾。
 
 ## 现象与问题
 
@@ -25,3 +25,10 @@
 - 测试正常关闭不产生误导性堆栈，异常关闭仍能定位原因。
 - 验证会议从 recording 到 draining、ended 的完整路径，检查末尾字幕落库；真实环境再次结束测试会议，检查 advisor 和 STT 日志。
 - 涉及代码变更的 `advisor` 和 `stt-server` 按各自版本规则从 `0.1.0` 升至 `0.1.1`；分别运行相关测试，并更新生产部署版本。
+
+## 实施结果（2026-12-02）
+
+- `RemoteSttSession` 的后台 reader 是唯一接收方；`close()` 不再调用 `recv()`，而是发送 `stop` 后等待 reader 收到 `stopped`，因此尾部 `final` 一定先按顺序交给 `on_final`。
+- `close()` 幂等且有界：未建连直接成功；重复调用返回同一结果；等待超时、停发失败、提前断线、reader 异常均返回 `StopResult(ok=False, reason=...)`，随后取消 reader 并关闭连接。正常关闭码 1000 只记 info，不再打误导性异常堆栈。
+- ingest 的 `stream_end` 先关闭 STT 并校验结果，成功后才 `mark_source_drained` 并向 recorder 回 `stopped`；失败回 `error(internal)`、保持源非 drained，并记录原因。
+- 验收测试：`advisor/tests/test_stt_client.py` 覆盖尾部 final（单条/多条/无）、提前断线、停止超时、重复关闭、未建连；`advisor/tests/test_ingest.py` 覆盖尾部 final 落库先于 drained，以及收尾失败不 drained、不确认成功。
