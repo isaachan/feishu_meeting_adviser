@@ -172,18 +172,25 @@ class AdvisorApi:
         self.idle_timeout_s = idle_timeout_s
         self._gui_logins: dict = {}
         self._gui_lock = threading.Lock()
+        # Single-process guard: serialize same-key requests so get -> action ->
+        # save is one critical section (the DB row itself survives restarts).
+        self._idempotency_locks: dict = {}
+        self._idempotency_guard = threading.Lock()
         from .control_api import BotControlApi
         self.bot_control = BotControlApi(self)
 
     def with_idempotency(self, key, action):
         if not key or not isinstance(key, str) or len(key) > 128:
             raise ApiError(400, 'bad_message', 'missing or invalid idempotency key')
-        cached = self.store.idempotent_response(key)
-        if cached is not None:
-            return cached, True
-        response = action()
-        self.store.save_idempotent_response(key, response, now=self.clock())
-        return response, False
+        with self._idempotency_guard:
+            lock = self._idempotency_locks.setdefault(key, threading.Lock())
+        with lock:
+            cached = self.store.idempotent_response(key)
+            if cached is not None:
+                return cached, True
+            response = action()
+            self.store.save_idempotent_response(key, response, now=self.clock())
+            return response, False
 
     # -- POST /sessions ------------------------------------------------------
 

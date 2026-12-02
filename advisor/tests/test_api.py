@@ -490,6 +490,34 @@ class CreateSessionTests(ApiBase):
         self.assertEqual(third['session_id'], first['session_id'])
         self.assertEqual(self.spy.started, [first['session_id']])
 
+    def test_idempotency_serializes_same_key(self):
+        calls = []
+        first_entered = threading.Event()
+        release = threading.Event()
+
+        def action():
+            calls.append(1)
+            first_entered.set()
+            release.wait(2)
+            return {'ok': True}
+
+        results = []
+        first = threading.Thread(target=lambda: results.append(
+            self.api.with_idempotency('race-key', action)))
+        first.start()
+        self.assertTrue(first_entered.wait(2))
+        second = threading.Thread(target=lambda: results.append(
+            self.api.with_idempotency('race-key', action)))
+        second.start()
+        time.sleep(0.05)
+        release.set()
+        first.join(2)
+        second.join(2)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(results), 2)
+        self.assertEqual([replay for _, replay in results].count(True), 1)
+        self.assertEqual(results[0][0], results[1][0])
+
     def test_join_during_draining_is_rejected(self):
         _, first = self.join(key='drain-1')
         self.post(f"/sessions/{first['session_id']}/end",
