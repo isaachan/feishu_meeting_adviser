@@ -7,16 +7,17 @@ from .errors import StateError
 from .models import digest
 
 SCHEMA = (
-    """CREATE TABLE bot_operations (
+    """CREATE TABLE IF NOT EXISTS bot_operations (
         operation_id TEXT PRIMARY KEY, actor TEXT NOT NULL, action TEXT NOT NULL,
         arguments TEXT NOT NULL, fingerprint TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'pending',
         effect TEXT, result TEXT, created_at REAL NOT NULL, updated_at REAL NOT NULL)""",
-    """CREATE TABLE bot_notifications (
+    """CREATE TABLE IF NOT EXISTS bot_notifications (
         uuid TEXT PRIMARY KEY, event_id TEXT NOT NULL, recipient TEXT NOT NULL,
         session_id TEXT, kind TEXT NOT NULL, payload TEXT NOT NULL,
         state TEXT NOT NULL DEFAULT 'pending', created_at REAL NOT NULL,
         sending_at REAL, error TEXT, message_id TEXT)""",
-    'CREATE INDEX bot_notifications_pending ON bot_notifications(state,created_at)',
+    'CREATE INDEX IF NOT EXISTS bot_notifications_pending '
+    'ON bot_notifications(state,created_at)',
 )
 ACTIONS = {'join', 'end', 'subscribe', 'approve', 'deny', 'revoke', 'unsubscribe'}
 

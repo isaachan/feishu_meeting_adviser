@@ -7,6 +7,7 @@ revoked terminal, draining/ended reject new subscriptions and late results).
 import functools
 import hashlib
 import json
+import re
 from pathlib import Path
 import secrets
 import sqlite3
@@ -25,11 +26,18 @@ from .snapshot import SnapshotBuilder, is_reply_evidence_caption
 from .decision import DecisionApplier
 from .sqlite import SQLiteDatabase
 
-SESSION_TABLES = {
-    'sessions', 'inputs', 'context', 'jobs', 'outbox', 'session_materials',
-    'sources', 'subscriptions', 'idempotency', 'gui_devices', 'users',
-    'session_claims', 'supervisor_grants', 'app_config',
-    'bot_operations', 'bot_notifications'}
+_TABLE_NAME = re.compile(r'CREATE TABLE (?:IF NOT EXISTS )?([^\s(]+)')
+
+
+def _schema_tables(statements) -> frozenset[str]:
+    return frozenset(
+        match.group(1)
+        for statement in statements
+        for match in [_TABLE_NAME.search(statement)]
+        if match is not None)
+
+
+SESSION_TABLES = _schema_tables(SCHEMA)
 
 
 def _tables(db) -> set[str]:
@@ -44,215 +52,225 @@ def require_schema(connection) -> None:
         raise StorageError('adviser database schema is unsupported; reinitialize')
 
 
-def upgrade_schema(database: SQLiteDatabase) -> None:
-    """In-place upgrades between SCHEMA_VERSIONs (idempotent per version).
+def _columns(connection, table) -> set[str]:
+    return {row['name'] for row in connection.execute(f'PRAGMA table_info({table})')}
 
-    v3→v4: identity directory table ``users`` (CONTRACT_ADVISOR_API §9.1).
-    v4→v5: state machine v2 (STATE_MACHINES §6) — phase rename + paused,
-    meeting-instance uniqueness, session claims, supervisor grants,
-    subscription approval deadline/closed_by.
-    v8→v9: identity directory ``users.user_id`` (CONTRACT_AUTH v1.7 login
-    names, supervisor grant §9.4 resolution).
-    v9→v10: runtime config table ``app_config`` (CONTRACT_ADVISOR_API §9.5;
-    key/value with audit columns; no row backfill — absent keys fall back to
-    process defaults).
-    v10→v11: ``jobs.timings`` (performance observation; NULL until a task
-    reaches a terminal state on the model backend).
-    v11→v12: instance/VC uniqueness becomes partial (non-ended only) so a
-    meeting instance can be re-opened after its session ended.
+
+def _upgrade_v3_to_v4(db) -> None:
+    """v3→v4: identity directory table ``users`` (CONTRACT_ADVISOR_API §9.1)."""
+    db.execute(
+        '''CREATE TABLE IF NOT EXISTS users (
+            open_id TEXT PRIMARY KEY, name TEXT, en_name TEXT, email TEXT,
+            checked_ns INTEGER NOT NULL DEFAULT 0)''')
+    # seed from gui_devices so existing GUI users keep their display names
+    db.execute(
+        '''INSERT OR IGNORE INTO users(open_id,name,email,checked_ns)
+           SELECT open_id, MAX(user_name), MAX(user_email), 0
+           FROM gui_devices GROUP BY open_id''')
+
+
+def _upgrade_v4_to_v5(db) -> None:
+    """v4→v5: state machine v2 (STATE_MACHINES §6).
+
+    phase rename + paused, meeting-instance uniqueness, session claims,
+    supervisor grants, subscription approval deadline/closed_by.
+    """
+    db.execute('''CREATE TABLE IF NOT EXISTS session_claims (
+        user_open_id TEXT NOT NULL, session_id TEXT NOT NULL,
+        kind TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1,
+        created_ns INTEGER NOT NULL, released_ns INTEGER,
+        PRIMARY KEY (user_open_id, session_id))''')
+    db.execute('CREATE UNIQUE INDEX IF NOT EXISTS session_claims_active '
+               'ON session_claims(user_open_id) WHERE active=1')
+    db.execute('''CREATE TABLE IF NOT EXISTS supervisor_grants (
+        login_name TEXT PRIMARY KEY, open_id TEXT, enabled INTEGER NOT NULL DEFAULT 0,
+        updated_ns INTEGER NOT NULL, updated_by TEXT NOT NULL DEFAULT 'admin')''')
+    db.execute('ALTER TABLE subscriptions ADD COLUMN approval_deadline_at REAL')
+    db.execute('ALTER TABLE subscriptions ADD COLUMN closed_by TEXT')
+    db.execute('ALTER TABLE sessions ADD COLUMN meeting_instance_key TEXT')
+    db.execute("ALTER TABLE sessions ADD COLUMN organizer_open_id "
+               "TEXT NOT NULL DEFAULT ''")
+    db.execute('ALTER TABLE sessions ADD COLUMN last_audio_at REAL')
+    db.execute('ALTER TABLE sessions ADD COLUMN drain_deadline_at REAL')
+    db.execute('ALTER TABLE sessions ADD COLUMN owner_presence TEXT')
+    db.execute('ALTER TABLE sessions ADD COLUMN observed_at REAL')
+    db.execute("UPDATE sessions SET phase='running' WHERE phase='recording'")
+    db.execute("UPDATE sessions SET organizer_open_id=owner_open_id "
+               "WHERE organizer_open_id=''")
+    db.execute('UPDATE sessions SET last_audio_at=started_at '
+               'WHERE last_audio_at IS NULL')
+    db.execute("UPDATE sessions SET meeting_instance_key="
+               "'legacy|'||meeting_no||'|'||event_calendar_id||'|'||event_id")
+    # guarantee uniqueness of backfilled keys (duplicate historical
+    # bindings get a rowid suffix; documented in STATE_MACHINES §6.2)
+    duplicates = db.execute(
+        'SELECT rowid, meeting_instance_key FROM sessions WHERE '
+        'meeting_instance_key IN (SELECT meeting_instance_key FROM sessions '
+        'GROUP BY meeting_instance_key HAVING count(*)>1)').fetchall()
+    for row in duplicates:
+        db.execute('UPDATE sessions SET meeting_instance_key=? '
+                   "WHERE meeting_instance_key=? AND rowid!=?",
+                   (f"{row['meeting_instance_key']}#{row['rowid']}",
+                    row['meeting_instance_key'], row['rowid']))
+    db.execute('CREATE UNIQUE INDEX IF NOT EXISTS sessions_instance '
+               'ON sessions(meeting_instance_key)')
+    # controller claims: active only for non-ended legacy sessions
+    db.execute('''INSERT OR IGNORE INTO session_claims(
+            user_open_id,session_id,kind,active,created_ns)
+        SELECT owner_open_id, session_id, 'controller',
+               CASE WHEN phase='ended' THEN 0 ELSE 1 END, created_ns
+        FROM sessions''')
+    # subscriber claims: approved subscriptions on non-ended sessions
+    db.execute('''INSERT OR IGNORE INTO session_claims(
+            user_open_id,session_id,kind,active,created_ns)
+        SELECT s.subscriber_open_id, s.session_id, 'subscriber', 1, s.created_ns
+        FROM subscriptions s JOIN sessions e ON e.session_id=s.session_id
+        WHERE s.state='approved' AND e.phase!='ended' ''')
+
+
+def _upgrade_v5_to_v6(db) -> None:
+    """v5→v6: early v5 databases may predate SM-06's observation columns."""
+    columns = _columns(db, 'sessions')
+    for name, kind in (('owner_presence', 'TEXT'), ('observed_at', 'REAL'),
+                       ('vc_meeting_id', 'TEXT')):
+        if name not in columns:
+            db.execute(f'ALTER TABLE sessions ADD COLUMN {name} {kind}')
+    db.execute('CREATE UNIQUE INDEX IF NOT EXISTS sessions_vc_meeting '
+               'ON sessions(vc_meeting_id) WHERE vc_meeting_id IS NOT NULL')
+
+
+def _upgrade_v6_to_v7(db) -> None:
+    """v6→v7: deadline index and one-claim repair for legacy pending requests."""
+    db.execute('CREATE INDEX IF NOT EXISTS subscriptions_deadline '
+               'ON subscriptions(state,approval_deadline_at)')
+    db.execute("UPDATE subscriptions SET approval_deadline_at="
+               "created_ns/1000000000.0+1800 WHERE state='requested' "
+               'AND approval_deadline_at IS NULL')
+    # Old versions allowed duplicate requested rows and didn't claim
+    # the subscriber's slot. Retain only the latest viable request;
+    # close older/conflicting rows rather than silently double-owning.
+    pending = db.execute(
+        "SELECT s.request_no,s.session_id,s.subscriber_open_id,s.created_ns,"
+        "e.phase FROM subscriptions s JOIN sessions e ON e.session_id=s.session_id "
+        "WHERE s.state='requested' ORDER BY s.request_no DESC").fetchall()
+    claimed = set()
+    for row in pending:
+        user = row['subscriber_open_id']
+        existing = db.execute(
+            'SELECT session_id,kind FROM session_claims '
+            'WHERE user_open_id=? AND active=1', (user,)).fetchone()
+        if (row['phase'] == 'ended' or user in claimed or
+                (existing and (existing['session_id'] != row['session_id']
+                               or existing['kind'] != 'subscriber'))):
+            db.execute("UPDATE subscriptions SET state='expired',closed_by='system',"
+                       "decided_ns=created_ns WHERE request_no=?", (row['request_no'],))
+            continue
+        claimed.add(user)
+        db.execute(
+            "INSERT INTO session_claims(user_open_id,session_id,kind,active,created_ns) "
+            "VALUES (?,?,'subscriber',1,?) ON CONFLICT(user_open_id,session_id) "
+            "DO UPDATE SET active=1,released_ns=NULL",
+            (user, row['session_id'], row['created_ns']))
+
+
+def _upgrade_v7_to_v8(db) -> None:
+    """v7→v8: drain diagnostics and IM delivery deadline."""
+    if 'drain_diagnostics' not in _columns(db, 'sessions'):
+        db.execute('ALTER TABLE sessions ADD COLUMN drain_diagnostics TEXT')
+    if 'delivery_deadline_at' not in _columns(db, 'outbox'):
+        db.execute('ALTER TABLE outbox ADD COLUMN delivery_deadline_at REAL')
+    db.execute('UPDATE outbox SET delivery_deadline_at=created_ns/1000000000.0+3600 '
+               "WHERE channel='im' AND state IN ('pending','sending') "
+               'AND delivery_deadline_at IS NULL')
+
+
+def _upgrade_v8_to_v9(db) -> None:
+    """v8→v9: identity directory ``users.user_id`` (CONTRACT_AUTH v1.7)."""
+    if 'user_id' not in _columns(db, 'users'):
+        db.execute('ALTER TABLE users ADD COLUMN user_id TEXT')
+
+
+def _upgrade_v9_to_v10(db) -> None:
+    """v9→v10: runtime config table ``app_config`` (CONTRACT_ADVISOR_API §9.5)."""
+    db.execute(
+        '''CREATE TABLE IF NOT EXISTS app_config (
+            key TEXT PRIMARY KEY, value TEXT NOT NULL,
+            updated_ns INTEGER NOT NULL, updated_by TEXT NOT NULL DEFAULT 'admin')''')
+
+
+def _upgrade_v10_to_v11(db) -> None:
+    """v10→v11: ``jobs.timings`` performance observation (NULL until terminal)."""
+    if 'timings' not in _columns(db, 'jobs'):
+        db.execute('ALTER TABLE jobs ADD COLUMN timings TEXT')
+
+
+def _upgrade_v11_to_v12(db) -> None:
+    """v11→v12: instance/VC uniqueness becomes partial (non-ended only)."""
+    db.execute('DROP INDEX IF EXISTS sessions_instance')
+    db.execute(
+        "CREATE UNIQUE INDEX sessions_instance ON sessions(meeting_instance_key) "
+        "WHERE phase IN ('running','paused','draining')")
+    db.execute('DROP INDEX IF EXISTS sessions_vc_meeting')
+    db.execute(
+        'CREATE UNIQUE INDEX sessions_vc_meeting ON sessions(vc_meeting_id) '
+        "WHERE vc_meeting_id IS NOT NULL AND phase IN ('running','paused','draining')")
+
+
+def _upgrade_v12_to_v13(db) -> None:
+    """v12→v13: bot control-plane tables (independent of reply draining)."""
+    for statement in CONTROL_SCHEMA:
+        db.execute(statement)
+
+
+def _upgrade_v13_to_v14(db) -> None:
+    """v13→v14: migrate legacy subscription notices into bot_notifications."""
+    for row in db.execute("SELECT o.*,s.title,s.meeting_no FROM outbox o JOIN sessions s "
+                          "ON s.session_id=o.session_id WHERE o.kind='subscription_notice'").fetchall():
+        state = 'uncertain' if row['state'] == 'sending' else row['state']
+        db.execute("INSERT OR IGNORE INTO bot_notifications"
+                   "(uuid,event_id,recipient,session_id,kind,payload,state,created_at) "
+                   "VALUES (?,?,?,?,?,?,?,?)",
+                   (row['uuid'], row['uuid'], row['recipient_id'], row['session_id'],
+                    'subscription.legacy',
+                    encode({'text': row['content'], 'title': row['title'],
+                            'meeting_no': row['meeting_no']}),
+                    state, row['created_ns'] / 1e9))
+        db.execute("UPDATE outbox SET state='cancelled' WHERE uuid=? "
+                   "AND state IN ('pending','sending')", (row['uuid'],))
+
+
+MIGRATIONS = (
+    (3, _upgrade_v3_to_v4),
+    (4, _upgrade_v4_to_v5),
+    (5, _upgrade_v5_to_v6),
+    (6, _upgrade_v6_to_v7),
+    (7, _upgrade_v7_to_v8),
+    (8, _upgrade_v8_to_v9),
+    (9, _upgrade_v9_to_v10),
+    (10, _upgrade_v10_to_v11),
+    (11, _upgrade_v11_to_v12),
+    (12, _upgrade_v12_to_v13),
+    (13, _upgrade_v13_to_v14),
+)
+
+
+def upgrade_schema(database: SQLiteDatabase) -> None:
+    """Apply table-driven in-place migrations from ``PRAGMA user_version``.
+
+    Each entry is ``(source_version, upgrade)``; upgrade advances to source+1
+    inside its own transaction. Fresh (0) and unknown versions are left for
+    ``require_schema`` to reject.
     """
     version = database.connection.execute('PRAGMA user_version').fetchone()[0]
-    if version == SCHEMA_VERSION:
-        return
-    if version == 3:
-        with database.transaction():
-            database.connection.execute(
-                '''CREATE TABLE IF NOT EXISTS users (
-                    open_id TEXT PRIMARY KEY, name TEXT, en_name TEXT, email TEXT,
-                    checked_ns INTEGER NOT NULL DEFAULT 0)''')
-            # seed from gui_devices so existing GUI users keep their display names
-            database.connection.execute(
-                '''INSERT OR IGNORE INTO users(open_id,name,email,checked_ns)
-                   SELECT open_id, MAX(user_name), MAX(user_email), 0
-                   FROM gui_devices GROUP BY open_id''')
-            database.connection.execute('PRAGMA user_version=4')
-        version = 4
-    if version == 4:
-        with database.transaction():
-            db = database.connection
-            db.execute('''CREATE TABLE IF NOT EXISTS session_claims (
-                user_open_id TEXT NOT NULL, session_id TEXT NOT NULL,
-                kind TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1,
-                created_ns INTEGER NOT NULL, released_ns INTEGER,
-                PRIMARY KEY (user_open_id, session_id))''')
-            db.execute('CREATE UNIQUE INDEX IF NOT EXISTS session_claims_active '
-                       'ON session_claims(user_open_id) WHERE active=1')
-            db.execute('''CREATE TABLE IF NOT EXISTS supervisor_grants (
-                login_name TEXT PRIMARY KEY, open_id TEXT, enabled INTEGER NOT NULL DEFAULT 0,
-                updated_ns INTEGER NOT NULL, updated_by TEXT NOT NULL DEFAULT 'admin')''')
-            db.execute('ALTER TABLE subscriptions ADD COLUMN approval_deadline_at REAL')
-            db.execute('ALTER TABLE subscriptions ADD COLUMN closed_by TEXT')
-            db.execute('ALTER TABLE sessions ADD COLUMN meeting_instance_key TEXT')
-            db.execute("ALTER TABLE sessions ADD COLUMN organizer_open_id "
-                       "TEXT NOT NULL DEFAULT ''")
-            db.execute('ALTER TABLE sessions ADD COLUMN last_audio_at REAL')
-            db.execute('ALTER TABLE sessions ADD COLUMN drain_deadline_at REAL')
-            db.execute('ALTER TABLE sessions ADD COLUMN owner_presence TEXT')
-            db.execute('ALTER TABLE sessions ADD COLUMN observed_at REAL')
-            db.execute("UPDATE sessions SET phase='running' WHERE phase='recording'")
-            db.execute("UPDATE sessions SET organizer_open_id=owner_open_id "
-                       "WHERE organizer_open_id=''")
-            db.execute('UPDATE sessions SET last_audio_at=started_at '
-                       'WHERE last_audio_at IS NULL')
-            db.execute("UPDATE sessions SET meeting_instance_key="
-                       "'legacy|'||meeting_no||'|'||event_calendar_id||'|'||event_id")
-            # guarantee uniqueness of backfilled keys (duplicate historical
-            # bindings get a rowid suffix; documented in STATE_MACHINES §6.2)
-            duplicates = db.execute(
-                'SELECT rowid, meeting_instance_key FROM sessions WHERE '
-                'meeting_instance_key IN (SELECT meeting_instance_key FROM sessions '
-                'GROUP BY meeting_instance_key HAVING count(*)>1)').fetchall()
-            for row in duplicates:
-                db.execute('UPDATE sessions SET meeting_instance_key=? '
-                           "WHERE meeting_instance_key=? AND rowid!=?",
-                           (f"{row['meeting_instance_key']}#{row['rowid']}",
-                            row['meeting_instance_key'], row['rowid']))
-            db.execute('CREATE UNIQUE INDEX IF NOT EXISTS sessions_instance '
-                       'ON sessions(meeting_instance_key)')
-            # controller claims: active only for non-ended legacy sessions
-            db.execute('''INSERT OR IGNORE INTO session_claims(
-                    user_open_id,session_id,kind,active,created_ns)
-                SELECT owner_open_id, session_id, 'controller',
-                       CASE WHEN phase='ended' THEN 0 ELSE 1 END, created_ns
-                FROM sessions''')
-            # subscriber claims: approved subscriptions on non-ended sessions
-            db.execute('''INSERT OR IGNORE INTO session_claims(
-                    user_open_id,session_id,kind,active,created_ns)
-                SELECT s.subscriber_open_id, s.session_id, 'subscriber', 1, s.created_ns
-                FROM subscriptions s JOIN sessions e ON e.session_id=s.session_id
-                WHERE s.state='approved' AND e.phase!='ended' ''')
-            db.execute('PRAGMA user_version=5')
-        version = 5
-    if version == 5:
-        with database.transaction():
-            db = database.connection
-            # Early v5 databases may predate SM-06's observation columns.
-            columns = {row['name'] for row in db.execute('PRAGMA table_info(sessions)')}
-            for name, kind in (('owner_presence', 'TEXT'), ('observed_at', 'REAL'),
-                               ('vc_meeting_id', 'TEXT')):
-                if name not in columns:
-                    db.execute(f'ALTER TABLE sessions ADD COLUMN {name} {kind}')
-            db.execute('CREATE UNIQUE INDEX IF NOT EXISTS sessions_vc_meeting '
-                       'ON sessions(vc_meeting_id) WHERE vc_meeting_id IS NOT NULL')
-            db.execute('PRAGMA user_version=6')
-        version = 6
-    if version == 6:
-        with database.transaction():
-            db = database.connection
-            db.execute('CREATE INDEX IF NOT EXISTS subscriptions_deadline '
-                       'ON subscriptions(state,approval_deadline_at)')
-            db.execute("UPDATE subscriptions SET approval_deadline_at="
-                       "created_ns/1000000000.0+1800 WHERE state='requested' "
-                       'AND approval_deadline_at IS NULL')
-            # Old versions allowed duplicate requested rows and didn't claim
-            # the subscriber's slot. Retain only the latest viable request;
-            # close older/conflicting rows rather than silently double-owning.
-            pending = db.execute(
-                "SELECT s.request_no,s.session_id,s.subscriber_open_id,s.created_ns,"
-                "e.phase FROM subscriptions s JOIN sessions e ON e.session_id=s.session_id "
-                "WHERE s.state='requested' ORDER BY s.request_no DESC").fetchall()
-            claimed = set()
-            for row in pending:
-                user = row['subscriber_open_id']
-                existing = db.execute(
-                    'SELECT session_id,kind FROM session_claims '
-                    'WHERE user_open_id=? AND active=1', (user,)).fetchone()
-                if (row['phase'] == 'ended' or user in claimed or
-                        (existing and (existing['session_id'] != row['session_id']
-                                       or existing['kind'] != 'subscriber'))):
-                    db.execute("UPDATE subscriptions SET state='expired',closed_by='system',"
-                               "decided_ns=created_ns WHERE request_no=?", (row['request_no'],))
-                    continue
-                claimed.add(user)
-                db.execute(
-                    "INSERT INTO session_claims(user_open_id,session_id,kind,active,created_ns) "
-                    "VALUES (?,?,'subscriber',1,?) ON CONFLICT(user_open_id,session_id) "
-                    "DO UPDATE SET active=1,released_ns=NULL",
-                    (user, row['session_id'], row['created_ns']))
-            db.execute('PRAGMA user_version=7')
-        version = 7
-    if version == 7:
-        with database.transaction():
-            db = database.connection
-            columns = {row['name'] for row in db.execute('PRAGMA table_info(sessions)')}
-            outbox_columns = {row['name'] for row in db.execute('PRAGMA table_info(outbox)')}
-            if 'drain_diagnostics' not in columns:
-                db.execute('ALTER TABLE sessions ADD COLUMN drain_diagnostics TEXT')
-            if 'delivery_deadline_at' not in outbox_columns:
-                db.execute('ALTER TABLE outbox ADD COLUMN delivery_deadline_at REAL')
-            db.execute('UPDATE outbox SET delivery_deadline_at=created_ns/1000000000.0+3600 '
-                       "WHERE channel='im' AND state IN ('pending','sending') "
-                       'AND delivery_deadline_at IS NULL')
-            db.execute('PRAGMA user_version=8')
-        version = 8
-    if version == 8:
-        with database.transaction():
-            db = database.connection
-            columns = {row['name'] for row in db.execute('PRAGMA table_info(users)')}
-            if 'user_id' not in columns:
-                db.execute('ALTER TABLE users ADD COLUMN user_id TEXT')
-            db.execute('PRAGMA user_version=9')
-        version = 9
-    if version == 9:
-        with database.transaction():
-            database.connection.execute(
-                '''CREATE TABLE IF NOT EXISTS app_config (
-                    key TEXT PRIMARY KEY, value TEXT NOT NULL,
-                    updated_ns INTEGER NOT NULL, updated_by TEXT NOT NULL DEFAULT 'admin')''')
-            database.connection.execute('PRAGMA user_version=10')
-        version = 10
-    if version == 10:
-        with database.transaction():
-            columns = {row['name']
-                       for row in database.connection.execute('PRAGMA table_info(jobs)')}
-            if 'timings' not in columns:
-                database.connection.execute('ALTER TABLE jobs ADD COLUMN timings TEXT')
-            database.connection.execute('PRAGMA user_version=11')
-        version = 11
-    if version == 11:
-        with database.transaction():
-            db = database.connection
-            db.execute('DROP INDEX IF EXISTS sessions_instance')
-            db.execute(
-                "CREATE UNIQUE INDEX sessions_instance ON sessions(meeting_instance_key) "
-                "WHERE phase IN ('running','paused','draining')")
-            db.execute('DROP INDEX IF EXISTS sessions_vc_meeting')
-            db.execute(
-                'CREATE UNIQUE INDEX sessions_vc_meeting ON sessions(vc_meeting_id) '
-                "WHERE vc_meeting_id IS NOT NULL AND phase IN ('running','paused','draining')")
-            db.execute('PRAGMA user_version=12')
-        version = 12
-    if version == 12:
-        with database.transaction():
-            for statement in CONTROL_SCHEMA:
-                database.connection.execute(statement.replace('CREATE TABLE ', 'CREATE TABLE IF NOT EXISTS ').replace('CREATE INDEX ', 'CREATE INDEX IF NOT EXISTS '))
-            database.connection.execute('PRAGMA user_version=13')
-        version = 13
-    if version == 13:
-        with database.transaction():
-            db = database.connection
-            for row in db.execute("SELECT o.*,s.title,s.meeting_no FROM outbox o JOIN sessions s "
-                                  "ON s.session_id=o.session_id WHERE o.kind='subscription_notice'").fetchall():
-                state = 'uncertain' if row['state']=='sending' else row['state']
-                db.execute("INSERT OR IGNORE INTO bot_notifications"
-                    "(uuid,event_id,recipient,session_id,kind,payload,state,created_at) VALUES (?,?,?,?,?,?,?,?)",
-                    (row['uuid'],row['uuid'],row['recipient_id'],row['session_id'],
-                     'subscription.legacy',encode({'text':row['content'],'title':row['title'],
-                                                  'meeting_no':row['meeting_no']}),state,row['created_ns']/1e9))
-                db.execute("UPDATE outbox SET state='cancelled' WHERE uuid=? AND state IN ('pending','sending')",
-                           (row['uuid'],))
-            db.execute('PRAGMA user_version=14')
-    # fresh (0/empty) and unknown versions are judged by require_schema
+    for source, migrate in MIGRATIONS:
+        if version < source:
+            break
+        if version > source:
+            continue
+        with database.transaction() as db:
+            migrate(db)
+            db.execute(f'PRAGMA user_version={source + 1}')
+        version = source + 1
 
 
 def initialize_schema(database: SQLiteDatabase) -> None:
