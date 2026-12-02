@@ -70,7 +70,6 @@ class SettingsPage(QWidget):
 
 class LoginPage(QWidget):
     regenerate = Signal()
-    settings_clicked = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -91,12 +90,11 @@ class LoginPage(QWidget):
         self.status_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(self.status_label)
         buttons = QHBoxLayout()
+        buttons.addStretch(1)
         refresh = QPushButton('刷新二维码')
         refresh.clicked.connect(self.regenerate.emit)
         buttons.addWidget(refresh)
-        settings = QPushButton('设置')
-        settings.clicked.connect(self.settings_clicked.emit)
-        buttons.addWidget(settings)
+        buttons.addStretch(1)
         layout.addLayout(buttons)
 
     def show_login(self, login_url, device_code):
@@ -152,7 +150,6 @@ class StatusOrb(QWidget):
 class DashboardPage(QWidget):
     connect_clicked = Signal(dict)
     disconnect_clicked = Signal()
-    settings_clicked = Signal()
     visual_state_changed = Signal(dict)
 
     def __init__(self, parent=None):
@@ -167,13 +164,6 @@ class DashboardPage(QWidget):
         self.setStyleSheet(BASE_STYLE)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(22, 14, 22, 18)
-        top = QHBoxLayout()
-        top.addStretch(1)
-        self.settings_button = QPushButton('⚙')
-        self.settings_button.setAccessibleName('设置')
-        self.settings_button.clicked.connect(self.settings_clicked.emit)
-        top.addWidget(self.settings_button)
-        layout.addLayout(top)
         layout.addStretch(1)
         self.meeting_label = QLabel('')
         self.meeting_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -290,7 +280,6 @@ class DashboardPage(QWidget):
         self.connect_button.setVisible(not self.auto_connect)
         self.connect_button.setText('断开' if self.capturing else '连接')
         self.connect_button.setEnabled(self.capturing or can_connect)
-        self.settings_button.setEnabled(True)
         self.visual_state_changed.emit({
             'color': color,
             'label': label,

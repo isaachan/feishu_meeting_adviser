@@ -348,8 +348,6 @@ class MainWindow(QMainWindow):
         self.settings_page.saved.connect(self._save_server)
         self.settings_page.logout_clicked.connect(
             lambda: controller.run_async(controller.do_logout))
-        self.login_page.settings_clicked.connect(controller.do_edit_server)
-        self.dashboard_page.settings_clicked.connect(controller.do_edit_server)
         self.login_page.regenerate.connect(
             lambda: controller.run_async(controller.do_start_login))
         self.dashboard_page.connect_clicked.connect(self._start_capture)

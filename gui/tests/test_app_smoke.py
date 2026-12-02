@@ -60,7 +60,7 @@ class AppSmokeTests(unittest.TestCase):
         self.assertEqual(self.controller.state, 'login')
         self.assertIsInstance(self.window.stack.currentWidget(), LoginPage)
         self.assertFalse(self.window.login_page.qr_label.pixmap().isNull())
-        self.window.login_page.settings_clicked.emit()
+        self.window.tray.settings_action.trigger()
         self.assertIsInstance(self.window.stack.currentWidget(), SettingsPage)
         self.assertFalse(self.window.settings_page.auto_checkbox.isChecked())
         self.assertEqual(self.controller.server_url, config_mod.DEFAULT_SERVER_URL)
@@ -95,7 +95,7 @@ class AppSmokeTests(unittest.TestCase):
 
     def test_settings_saves_auto_connect_and_server_change_relogs(self):
         self.login_with_stored_token()
-        self.window.dashboard_page.settings_clicked.emit()
+        self.window.tray.settings_action.trigger()
         self.window.settings_page.auto_checkbox.setChecked(True)
         self.window.settings_page._emit_saved()
         self.assertTrue(config_mod.load_state(self.store)['auto_connect'])
