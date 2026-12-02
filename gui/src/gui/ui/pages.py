@@ -244,8 +244,10 @@ class DashboardPage(QWidget):
             return
         sources = stats.get('sources') or {}
         self.mic_state = str(((sources.get('mic') or {}).get('capture') or {}).get('state') or 'unknown')
+        # Connection is about the uplinks being reachable. The mic gate can be
+        # briefly "unknown" while Feishu confirms a mute toggle; that is not a
+        # disconnect and must not flash the red "连接中…" state.
         self.connected = (stats.get('state') == 'running' and
-                          self.mic_state in ('open', 'muted') and
                           all((sources.get(source) or {}).get('connected')
                               for source in ('loopback', 'mic')))
         self._render()
@@ -265,14 +267,16 @@ class DashboardPage(QWidget):
             parts = [session.get('title') or '', session.get('meeting_no') or '']
             self.meeting_label.setText(' · '.join(filter(None, parts)))
             color, label = '#d8645e', '已断开'
+            device_failed = self.mic_state in ('no_device', 'error')
             if session.get('phase') == 'paused':
                 label = '会话已暂停'
             elif session.get('phase') == 'draining':
                 label = '会话即将结束'
+            elif self.capturing and device_failed:
+                label = '设备不可用'
             elif self.capturing and not self.connected:
-                label = ('设备不可用' if self.mic_state in ('no_device', 'error')
-                         else '连接中…')
-            if self.connected:
+                label = '连接中…'
+            if self.connected and not device_failed:
                 color, label = '#38a976', '已入会'
         if self.offline:
             color, label = '#d8645e', '服务暂时不可达'

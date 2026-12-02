@@ -144,6 +144,10 @@ class AppSmokeTests(unittest.TestCase):
         self.controller.poll_capture_stats()
         self.assertEqual(page.orb.mic_state, 'muted')
         self.assertTrue(page.orb.show_mic)
+        job.mic_state = 'unknown'
+        self.controller.poll_capture_stats()
+        self.assertEqual(page.orb.color, '#38a976')
+        self.assertEqual(page.status_label.text(), '已入会')
         job.mic_connected = False
         self.controller.poll_capture_stats()
         self.assertEqual(page.orb.color, '#d8645e')
