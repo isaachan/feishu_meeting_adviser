@@ -8,6 +8,8 @@ import queue
 import threading
 import time
 
+from .model_backend import ModelBackend
+
 
 @dataclass(frozen=True)
 class ModelJobResult:
@@ -18,7 +20,7 @@ class ModelJobResult:
 
 
 class ModelJobExecutor:
-    def __init__(self, backend, role: str, *, input_observer=None):
+    def __init__(self, backend: ModelBackend, role: str, *, input_observer=None):
         self.backend = backend
         self.role = role
         self.input_observer = input_observer or (lambda _snapshot: None)
@@ -57,8 +59,7 @@ class ModelJobExecutor:
         return self.results.get_nowait()
 
     def diagnostic_metadata(self) -> dict:
-        read = getattr(self.backend, 'diagnostic_metadata', None)
-        metadata = read() if callable(read) else {}
+        metadata = self.backend.diagnostic_metadata()
         return metadata if isinstance(metadata, dict) else {}
 
     def close(self, *, timeout: float) -> bool:

@@ -5,6 +5,8 @@ participation was removed). RemoteModelBackend implements the localhost
 inference contract (CONTRACT_REMOTE_INFERENCE) with idempotent submit and
 poll-based recovery, exactly as the legacy advisor implementation.
 """
+from __future__ import annotations
+
 from dataclasses import dataclass
 from datetime import datetime
 import hashlib
@@ -12,6 +14,7 @@ import json
 import logging
 import threading
 import time
+from typing import Protocol
 from urllib import error, request
 
 from .errors import ModelError
@@ -19,6 +22,16 @@ from .jsonlog import bind_log_context
 from .settings import AdviserSettings
 
 LOG = logging.getLogger(__name__)
+
+
+class ModelBackend(Protocol):
+    def bind_session(self, owner_open_id: str, session_id: str) -> None: ...
+    def prepare_session(self) -> None: ...
+    def decide(self, snapshot: dict, role: str) -> Decision: ...
+    def cancel(self) -> None: ...
+    def reset_cancel(self) -> None: ...
+    def diagnostic_metadata(self) -> dict: ...
+    def close(self) -> None: ...
 
 DECISION_SCHEMA = {
     'type': 'object', 'additionalProperties': False,
@@ -115,6 +128,16 @@ class RemoteModelBackend:
         self.metadata: dict = {}
         self.owner_open_id: str | None = None
         self.session_id: str | None = None
+
+    def bind_session(self, owner_open_id: str, session_id: str) -> None:
+        self.owner_open_id = owner_open_id
+        self.session_id = session_id
+
+    def cancel(self) -> None:
+        self.stop_event.set()
+
+    def reset_cancel(self) -> None:
+        self.stop_event.clear()
 
     def prepare_session(self):
         if not self.session_id:

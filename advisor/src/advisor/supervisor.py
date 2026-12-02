@@ -89,15 +89,20 @@ class SessionSupervisor:
                                         ttl_s=30, now=self.clock()):
             LOG.warning('lease busy for %s; loop exits', session_id)
             return
-        backend = self.backend_factory()
-        if hasattr(backend, 'owner_open_id'):
-            backend.owner_open_id = self.store.require_session(session_id)['owner_open_id']
-        if hasattr(backend, 'session_id'):
-            backend.session_id = session_id
-        prepare = getattr(backend, 'prepare_session', None)
-        if callable(prepare):
-            prepare()
-        executor = ModelJobExecutor(backend, role)
+        backend = None
+        try:
+            backend = self.backend_factory()
+            owner_open_id = self.store.require_session(session_id)['owner_open_id']
+            backend.bind_session(owner_open_id, session_id)
+            backend.prepare_session()
+            executor = ModelJobExecutor(backend, role)
+        except BaseException:
+            try:
+                if backend is not None:
+                    backend.close()
+            finally:
+                self.store.release_lease(session_id, self._lease_owner)
+            raise
         backoff_until = 0.0
         next_observation_at = 0.0
         try:
@@ -128,15 +133,11 @@ class SessionSupervisor:
                         phase = session['phase']
                         now = self.clock()
                     if phase == 'paused' and executor.running:
-                        stop_event = getattr(backend, 'stop_event', None)
-                        if isinstance(stop_event, threading.Event):
-                            stop_event.set()  # gateway POST /cancel; local job already abandoned
+                        backend.cancel()  # gateway POST /cancel; local job already abandoned
                     result = executor.take_finished()
                     if result is not None:
                         self._apply_result(result, now, executor.diagnostic_metadata())
-                        stop_event = getattr(backend, 'stop_event', None)
-                        if isinstance(stop_event, threading.Event):
-                            stop_event.clear()  # reuse backend after owner returns
+                        backend.reset_cancel()  # reuse backend after owner returns
                         backoff_until = now + self.settings.poll_interval * 5
                     if phase == 'draining':
                         self.close_ingest(session_id)

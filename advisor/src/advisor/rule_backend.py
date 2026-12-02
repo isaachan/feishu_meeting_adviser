@@ -13,6 +13,18 @@ class RuleBackend:
         self.reply_text = reply_text
         self.metadata = {'backend': 'rule-stub'}
 
+    def bind_session(self, owner_open_id: str, session_id: str) -> None:
+        pass
+
+    def prepare_session(self) -> None:
+        pass
+
+    def cancel(self) -> None:
+        pass
+
+    def reset_cancel(self) -> None:
+        pass
+
     def decide(self, snapshot, role):
         captions = [item for item in snapshot.get('captions', [])
                     if not item.get('conflicted')]

@@ -24,6 +24,18 @@ class FakeBackend:
         self.delay = delay
         self.calls = 0
 
+    def bind_session(self, owner_open_id, session_id):
+        pass
+
+    def prepare_session(self):
+        pass
+
+    def cancel(self):
+        pass
+
+    def reset_cancel(self):
+        pass
+
     def decide(self, snapshot, role):
         self.calls += 1
         if self.delay:
@@ -174,6 +186,14 @@ class AutoConsumeTests(SupervisorBase):
 
 
 class RecoveryTests(SupervisorBase):
+    def test_backend_setup_failure_releases_lease(self):
+        session = self.create()
+        sid = session['session_id']
+        self.supervisor.backend_factory = lambda: (_ for _ in ()).throw(RuntimeError('setup'))
+        with self.assertRaisesRegex(RuntimeError, 'setup'):
+            self.supervisor._loop(sid)
+        self.assertTrue(self.store.acquire_lease(sid, 'next-owner', ttl_s=30))
+
     def test_restart_recovers_unended_sessions(self):
         session = self.create()
         self.supervisor.start_session(session['session_id'])

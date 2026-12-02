@@ -7,6 +7,7 @@ from tempfile import TemporaryDirectory
 from advisor.errors import StateError
 from advisor.models import Caption
 from advisor.persistence import meeting_instance_key
+from advisor.rule_backend import RuleBackend
 from advisor.settings import AdviserSettings
 from advisor.store import SessionStore
 from advisor.supervisor import SessionSupervisor
@@ -44,7 +45,7 @@ class DrainBase(unittest.TestCase):
         self.sid = session['session_id']
         self.clock = [self.now]
         self.supervisor = SessionSupervisor(
-            self.store, self.settings, nsdp=MockNsdp(), backend_factory=lambda: None,
+            self.store, self.settings, nsdp=MockNsdp(), backend_factory=RuleBackend,
             close_ingest=lambda _sid, **_kw: None,
             source_connected=lambda *_a: True, clock=lambda: self.clock[0])
         self.store.create_subscription_request(self.sid, 'ou_B', now=self.now)

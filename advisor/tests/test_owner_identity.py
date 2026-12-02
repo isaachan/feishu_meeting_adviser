@@ -72,8 +72,21 @@ class OwnerIdentityTests(unittest.TestCase):
             owner_open_id = None
             session_id = None
 
+            def bind_session(self, owner_open_id, session_id):
+                self.owner_open_id = owner_open_id
+                self.session_id = session_id
+
             def prepare_session(self):
                 prepared.set()
+
+            def cancel(self):
+                pass
+
+            def reset_cancel(self):
+                pass
+
+            def diagnostic_metadata(self):
+                return {}
 
             def decide(self, _snapshot, _role):
                 raise AssertionError('no captions to decide')
