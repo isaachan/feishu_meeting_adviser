@@ -398,11 +398,8 @@ class SessionStore:
                     if has_content else None,
                     'description': description, 'documents': documents}
         with self.unit_of_work() as tx:
-            binding_match = tx.connection.execute(
-                "SELECT * FROM sessions WHERE meeting_no=? AND event_calendar_id=? "
-                "AND event_id=? AND phase IN ('running','paused') "
-                'ORDER BY started_at DESC LIMIT 1',
-                (meeting_no, event_calendar_id, event_id)).fetchone()
+            binding_match = tx.sessions.find_binding(
+                meeting_no, event_calendar_id, event_id)
             if binding_match is not None:
                 if binding_match['owner_open_id'] != owner_open_id:
                     raise StateError('session_claimed')
@@ -410,11 +407,7 @@ class SessionStore:
                 value.pop('stream_token', None)
                 record_effect(tx, operation_id, {'session_id':value['session_id']})
                 return value, True
-            instance_match = tx.connection.execute(
-                "SELECT * FROM sessions WHERE meeting_instance_key=? "
-                "AND phase IN ('running','paused','draining') "
-                'ORDER BY started_at DESC LIMIT 1',
-                (key,)).fetchone()
+            instance_match = tx.sessions.find_instance(key)
             if instance_match is not None:
                 if instance_match['phase'] == 'draining':
                     raise StateError('instance_draining')
@@ -425,11 +418,7 @@ class SessionStore:
                 record_effect(tx, operation_id, {'session_id':value['session_id']})
                 return value, True
             if vc_meeting_id is not None:
-                vc_match = tx.connection.execute(
-                    "SELECT * FROM sessions WHERE vc_meeting_id=? "
-                    "AND phase IN ('running','paused','draining') "
-                    'ORDER BY started_at DESC LIMIT 1',
-                    (vc_meeting_id,)).fetchone()
+                vc_match = tx.sessions.find_vc(vc_meeting_id)
                 if vc_match is not None:
                     if vc_match['phase'] == 'draining':
                         raise StateError('instance_draining')
@@ -439,31 +428,23 @@ class SessionStore:
                     value.pop('stream_token', None)
                     record_effect(tx, operation_id, {'session_id':value['session_id']})
                     return value, True
-            active_claim = tx.connection.execute(
-                'SELECT session_id FROM session_claims WHERE user_open_id=? AND active=1',
-                (owner_open_id,)).fetchone()
-            if active_claim is not None:
+            if tx.claims.active_for(owner_open_id) is not None:
                 raise StateError('claim_conflict')
             try:
-                tx.connection.execute(
-                    '''INSERT INTO sessions(
-                           session_id,owner_open_id,meeting_no,title,
-                           event_calendar_id,event_id,meeting_instance_key,phase,
-                           stream_token,organizer_open_id,material_version,
-                           material_state,created_ns,started_at,last_audio_at,
-                           idle_timeout_s,vc_meeting_id)
-                       VALUES (?,?,?,?,?,?,?,'running',?,?,?,?,?,?,?,?,?)''',
-                    (session_id, owner_open_id, meeting_no, title[:200],
-                     event_calendar_id, event_id, key, stream_token, organizer,
-                     material['context_version'], material['state'],
-                     int(moment * 1_000_000_000), moment, moment, idle_timeout_s,
-                     vc_meeting_id))
+                tx.sessions.insert(
+                    session_id=session_id, owner_open_id=owner_open_id,
+                    meeting_no=meeting_no, title=title,
+                    event_calendar_id=event_calendar_id, event_id=event_id,
+                    instance_key=key, stream_token=stream_token,
+                    organizer_open_id=organizer,
+                    material_version=material['context_version'],
+                    material_state=material['state'],
+                    created_ns=int(moment * 1_000_000_000), started_at=moment,
+                    idle_timeout_s=idle_timeout_s, vc_meeting_id=vc_meeting_id)
             except sqlite3.IntegrityError:
                 raise StateError('session_claimed') from None
-            tx.connection.execute(
-                "INSERT INTO session_claims(user_open_id,session_id,kind,active,created_ns) "
-                "VALUES (?,?,'controller',1,?)",
-                (owner_open_id, session_id, int(moment * 1_000_000_000)))
+            tx.claims.activate(owner_open_id, session_id, 'controller',
+                               now_ns=int(moment * 1_000_000_000))
             tx.ingest.insert_material(session_id, encode(material),
                                       now_ns=int(moment * 1_000_000_000))
             record_effect(tx, operation_id, {'session_id': session_id})
@@ -567,46 +548,36 @@ class SessionStore:
             raise StorageError('invalid session phase')
         moment = time.time() if now is None else now
         with self.unit_of_work() as tx:
-            row = tx.connection.execute(
-                'SELECT phase FROM sessions WHERE session_id=?', (session_id,)).fetchone()
-            if row is None:
+            current = tx.sessions.phase(session_id)
+            if current is None:
                 raise StorageError('unknown adviser session')
-            if (row['phase'], phase) not in SESSION_TRANSITIONS:
-                raise StateError(f'illegal session phase transition {row["phase"]} -> {phase}')
+            if (current, phase) not in SESSION_TRANSITIONS:
+                raise StateError(f'illegal session phase transition {current} -> {phase}')
             deadline = None
             if phase == 'draining':
                 if drain_deadline_at is ...:
                     deadline = moment + DEFAULT_DRAIN_DEADLINE_S
                 else:
                     deadline = drain_deadline_at
-            tx.connection.execute(
-                'UPDATE sessions SET phase=?,ended_ns=?,drain_deadline_at='
-                'COALESCE(?,drain_deadline_at) WHERE session_id=?',
-                (phase, int(moment * 1_000_000_000) if phase == 'ended' else None,
-                 deadline, session_id))
+            tx.sessions.transition(
+                session_id, phase,
+                ended_ns=int(moment * 1_000_000_000) if phase == 'ended' else None,
+                deadline=deadline)
             session_event(tx, session_id, phase, reason=reason, now=moment)
             if phase == 'ended':
-                for request in tx.connection.execute(
-                    "SELECT * FROM subscriptions WHERE session_id=? AND state='requested'",
-                    (session_id,)).fetchall():
-                    self._subscription_notice(tx, request, tx.sessions.require(session_id), 'expired', moment)
-                tx.connection.execute(
-                    "UPDATE subscriptions SET state='expired',closed_by='system',decided_ns=? "
-                    "WHERE session_id=? AND state='requested'",
-                    (int(moment * 1_000_000_000), session_id))
-                tx.connection.execute(
-                    'UPDATE session_claims SET active=0,released_ns=? '
-                    'WHERE session_id=? AND active=1',
-                    (int(moment * 1_000_000_000), session_id))
+                meeting = tx.sessions.require(session_id)
+                for request in tx.subscriptions.pending(session_id):
+                    self._subscription_notice(tx, request, meeting, 'expired', moment)
+                tx.subscriptions.expire_pending(session_id,
+                                                now_ns=int(moment * 1_000_000_000))
+                tx.claims.release_session(session_id,
+                                          now_ns=int(moment * 1_000_000_000))
         return self.session(session_id)
 
     def ensure_drain_deadline(self, session_id, *, now, duration_s):
         """Assign a deadline only once (also for pre-v8 draining rows)."""
         with self.unit_of_work() as tx:
-            tx.connection.execute(
-                "UPDATE sessions SET drain_deadline_at=? WHERE session_id=? "
-                "AND phase='draining' AND drain_deadline_at IS NULL",
-                (now + duration_s, session_id))
+            tx.sessions.set_drain_deadline(session_id, now + duration_s)
             row = tx.sessions.require(session_id)
         return row['drain_deadline_at']
 
@@ -618,38 +589,24 @@ class SessionStore:
                 return decode_mapping(session['drain_diagnostics']) if session['drain_diagnostics'] else {}
             if session['phase'] != 'draining':
                 raise StateError('invalid_state')
-            count = lambda table, predicate: tx.connection.execute(
-                f'SELECT count(*) FROM {table} WHERE session_id=? AND {predicate}',
-                (session_id,)).fetchone()[0]
-            diagnostic = {'reason': reason, 'forced_at': now,
-                          'lost_sources': count('sources', "state='live'"),
-                          'abandoned_jobs': count('jobs', "state IN ('pending','running')"),
-                          'cancelled_im': count('outbox', "state='pending' AND channel='im'"),
-                          'uncertain_im': count('outbox', "state='sending' AND channel='im'")}
-            tx.connection.execute("UPDATE sources SET state='lost' WHERE session_id=? "
-                                  "AND state='live'", (session_id,))
-            tx.connection.execute("UPDATE jobs SET state='abandoned' WHERE session_id=? "
-                                  "AND state IN ('pending','running')", (session_id,))
-            tx.connection.execute(
-                "UPDATE outbox SET state='cancelled',error='drain_deadline' "
-                "WHERE session_id=? AND kind='reply' AND state='pending'", (session_id,))
-            tx.connection.execute(
-                "UPDATE outbox SET state='uncertain',error='drain_deadline_inflight' "
-                "WHERE session_id=? AND kind='reply' AND state='sending'", (session_id,))
-            for request in tx.connection.execute(
-                "SELECT * FROM subscriptions WHERE session_id=? AND state='requested'",
-                (session_id,)).fetchall():
-                self._subscription_notice(tx, request, tx.sessions.require(session_id), 'expired', now)
+            diagnostic = {
+                'reason': reason, 'forced_at': now,
+                'lost_sources': len(tx.ingest.live_sources(session_id)),
+                'abandoned_jobs': tx.jobs.count_inflight(session_id),
+                'cancelled_im': tx.outbox.count(session_id, state='pending', channel='im'),
+                'uncertain_im': tx.outbox.count(session_id, state='sending', channel='im')}
+            tx.ingest.mark_all_lost(session_id)
+            tx.jobs.abandon_pending(session_id)
+            tx.outbox.cancel_pending_replies(session_id, error='drain_deadline')
+            tx.outbox.mark_sending_uncertain(session_id,
+                                             error='drain_deadline_inflight')
+            meeting = tx.sessions.require(session_id)
+            for request in tx.subscriptions.pending(session_id):
+                self._subscription_notice(tx, request, meeting, 'expired', now)
             ns = int(now * 1_000_000_000)
-            tx.connection.execute(
-                "UPDATE subscriptions SET state='expired',closed_by='system',decided_ns=? "
-                "WHERE session_id=? AND state='requested'", (ns, session_id))
-            tx.connection.execute(
-                'UPDATE session_claims SET active=0,released_ns=? '
-                'WHERE session_id=? AND active=1', (ns, session_id))
-            tx.connection.execute(
-                "UPDATE sessions SET phase='ended',ended_ns=?,drain_diagnostics=? "
-                'WHERE session_id=?', (ns, encode(diagnostic), session_id))
+            tx.subscriptions.expire_pending(session_id, now_ns=ns)
+            tx.claims.release_session(session_id, now_ns=ns)
+            tx.sessions.end(session_id, ended_ns=ns, diagnostics=encode(diagnostic))
             session_event(tx, session_id, 'ended', reason=reason, now=now)
         return diagnostic
 
@@ -690,30 +647,23 @@ class SessionStore:
             elif phase == 'paused' and owner_presence == 'present':
                 target = 'running'
             if target is None:
-                tx.connection.execute(
-                    'UPDATE sessions SET owner_presence=?,observed_at=? WHERE session_id=?',
-                    (confirmed, snap_at, session_id))
+                tx.sessions.record_observation(
+                    session_id, presence=confirmed, observed_at=snap_at)
                 return {'session_id': session_id, 'phase': phase, 'applied': True}
             assert (phase, target) in SESSION_TRANSITIONS
             deadline = moment + DEFAULT_DRAIN_DEADLINE_S if target == 'draining' else None
-            tx.connection.execute(
-                'UPDATE sessions SET phase=?,owner_presence=?,observed_at=?,'
-                'drain_deadline_at=CASE WHEN ? IS NULL THEN drain_deadline_at ELSE ? END '
-                'WHERE session_id=?',
-                (target, confirmed, snap_at, deadline, deadline, session_id))
+            tx.sessions.apply_observation(
+                session_id, phase=target, presence=confirmed,
+                observed_at=snap_at, deadline=deadline)
             session_event(tx, session_id, target,
                           reason='meeting_ended' if target == 'draining' else 'owner_presence',
                           now=moment)
             if target == 'paused':
                 # 已定「立即作废」：在途任务作废、未发送回答取消（同事务）
-                tx.connection.execute(
-                    "UPDATE jobs SET state='abandoned' WHERE session_id=? "
-                    "AND state IN ('pending','running')", (session_id,))
+                tx.jobs.abandon_pending(session_id)
                 tx.outbox.cancel_pending(session_id)
             if target == 'ended':
-                tx.connection.execute(
-                    'UPDATE session_claims SET active=0,released_ns=? '
-                    'WHERE session_id=? AND active=1', (ns, session_id))
+                tx.claims.release_session(session_id, now_ns=ns)
         return {'session_id': session_id, 'phase': target, 'applied': True}
 
     def bind_vc_meeting(self, session_id, meeting_id):
@@ -724,16 +674,10 @@ class SessionStore:
                 return False
             if session['vc_meeting_id'] is not None:
                 return session['vc_meeting_id'] == meeting_id
-            others = tx.connection.execute(
-                "SELECT 1 FROM sessions WHERE meeting_no=? AND session_id!=? "
-                "AND phase IN ('running','paused') LIMIT 1",
-                (session['meeting_no'], session_id)).fetchone()
-            if others:
+            if tx.sessions.other_active_same_meeting(session['meeting_no'], session_id):
                 return False
             try:
-                tx.connection.execute(
-                    'UPDATE sessions SET vc_meeting_id=? WHERE session_id=? '
-                    'AND vc_meeting_id IS NULL', (meeting_id, session_id))
+                tx.sessions.bind_vc(session_id, meeting_id)
             except sqlite3.IntegrityError:
                 return False
         return True
@@ -765,10 +709,8 @@ class SessionStore:
         """Free one claim row (subscription closure path); idempotent."""
         moment = time.time() if now is None else now
         with self.unit_of_work() as tx:
-            tx.connection.execute(
-                'UPDATE session_claims SET active=0,released_ns=? '
-                'WHERE user_open_id=? AND session_id=? AND active=1',
-                (int(moment * 1_000_000_000), user_open_id, session_id))
+            tx.claims.release(user_open_id, session_id,
+                              now_ns=int(moment * 1_000_000_000))
 
     # -- supervisor grants (CONTRACT_ADVISOR_API §9.3/§9.4) ------------------
 
@@ -813,14 +755,9 @@ class SessionStore:
     def acquire_lease(self, session_id, owner, *, ttl_s=30, now=None):
         moment = time.time() if now is None else now
         with self.unit_of_work() as tx:
-            changed = tx.connection.execute(
-                '''UPDATE sessions SET lease_owner=?,lease_expires_at=?
-                   WHERE session_id=? AND (lease_owner IS NULL OR lease_expires_at<? OR lease_owner=?)''',
-                (owner, moment + ttl_s, session_id, moment, owner)).rowcount
-            if changed != 1:
-                row = tx.connection.execute(
-                    'SELECT lease_owner FROM sessions WHERE session_id=?', (session_id,)).fetchone()
-                if row is None:
+            if not tx.sessions.acquire_lease(session_id, owner,
+                                             expires_at=moment + ttl_s, now=moment):
+                if tx.sessions.lease_owner(session_id) is None:
                     raise StorageError('unknown adviser session')
                 return False  # 同会话第二消费者被拒
         return True
@@ -828,15 +765,11 @@ class SessionStore:
     def clear_leases(self):
         """Startup-only: single-host v1 assumes prior holders are gone."""
         with self.unit_of_work() as tx:
-            tx.connection.execute(
-                'UPDATE sessions SET lease_owner=NULL, lease_expires_at=NULL '
-                'WHERE lease_owner IS NOT NULL')
+            tx.sessions.clear_leases()
 
     def release_lease(self, session_id, owner):
         with self.unit_of_work() as tx:
-            tx.connection.execute(
-                'UPDATE sessions SET lease_owner=NULL,lease_expires_at=NULL '
-                'WHERE session_id=? AND lease_owner=?', (session_id, owner))
+            tx.sessions.release_lease(session_id, owner)
 
     # -- sources (ingest 侧维护) -------------------------------------------
 
@@ -868,9 +801,7 @@ class SessionStore:
             session = tx.sessions.require(session_id)
             if session['phase'] != 'running':
                 raise StateError('session_not_recording')
-            tx.connection.execute(
-                'UPDATE sessions SET last_audio_at=MAX(COALESCE(last_audio_at,0),?) '
-                'WHERE session_id=?', (moment, session_id))
+            tx.sessions.record_audio(session_id, now=moment)
 
     def mark_source_drained(self, session_id, source, last_sequence):
         with self.unit_of_work() as tx:
@@ -1012,16 +943,11 @@ class SessionStore:
         snapshot = self.snapshot(session_id, settings, now=now)
         if not snapshot['fresh_input_keys'] and snapshot['pending_reply'] is None:
             with self.unit_of_work() as tx:
-                for old in tx.connection.execute(
-                        "SELECT job_id,snapshot FROM jobs WHERE session_id=? "
-                        "AND state IN ('pending','running')", (session_id,)).fetchall():
-                    tx.connection.execute(
-                        "UPDATE jobs SET state='abandoned',snapshot=? WHERE job_id=?",
-                        (encode({'snapshot_hash': digest(decode_mapping(old['snapshot']))}),
-                         old['job_id']))
-                tx.connection.execute(
-                    'UPDATE sessions SET decided_generation=generation,error=NULL,retry_at=0 '
-                    'WHERE session_id=?', (session_id,))
+                for old in tx.jobs.pending_for(session_id):
+                    tx.jobs.abandon_with_snapshot(
+                        old['job_id'],
+                        encode({'snapshot_hash': digest(decode_mapping(old['snapshot']))}))
+                tx.sessions.settle_decided_generation(session_id)
             return None
         job_id = digest([session_id, snapshot['generation'], role_version])
         if session['material_version']:
@@ -1030,21 +956,17 @@ class SessionStore:
             current = tx.sessions.require(session_id)
             if current['phase'] not in ('running', 'draining'):
                 return None
-            for old in tx.connection.execute(
-                    "SELECT job_id,snapshot FROM jobs WHERE session_id=? AND state='pending' "
-                    'AND generation<?', (session_id, snapshot['generation'])).fetchall():
-                tx.connection.execute(
-                    "UPDATE jobs SET state='abandoned',snapshot=? WHERE job_id=?",
-                    (encode({'snapshot_hash': digest(decode_mapping(old['snapshot']))}),
-                     old['job_id']))
-            tx.connection.execute(
-                'INSERT OR IGNORE INTO jobs(job_id,session_id,generation,snapshot,role_version,'
-                'created_ns,context_version) VALUES (?,?,?,?,?,?,?)',
-                (job_id, session_id, snapshot['generation'], encode(snapshot), role_version,
-                 int(now * 1_000_000_000), current['material_version']))
-            tx.connection.execute(
-                "UPDATE jobs SET snapshot=? WHERE job_id=? AND state='pending'",
-                (encode(snapshot), job_id))
+            for old in tx.jobs.pending_snapshots_before(session_id,
+                                                        snapshot['generation']):
+                tx.jobs.abandon_with_snapshot(
+                    old['job_id'],
+                    encode({'snapshot_hash': digest(decode_mapping(old['snapshot']))}))
+            tx.jobs.insert_if_absent(
+                job_id=job_id, session_id=session_id,
+                generation=snapshot['generation'], snapshot=encode(snapshot),
+                role_version=role_version, created_ns=int(now * 1_000_000_000),
+                context_version=current['material_version'])
+            tx.jobs.replace_pending_snapshot(job_id, encode(snapshot))
         row = self._db.execute('SELECT * FROM jobs WHERE job_id=?', (job_id,)).fetchone()
         return dict(row) if row else None
 
@@ -1065,13 +987,10 @@ class SessionStore:
         """
         moment = time.time() if now is None else now
         with self.unit_of_work() as tx:
-            tx.connection.execute(
-                "UPDATE jobs SET state='abandoned' "
-                "WHERE job_id=? AND state IN ('pending','running')", (job['job_id'],))
-            tx.connection.execute(
-                'UPDATE sessions SET error=?,retry_at=?,'
-                'decided_generation=MAX(decided_generation,?) WHERE session_id=?',
-                (reason, moment, job.get('generation') or 0, job['session_id']))
+            tx.jobs.abandon_if_active(job['job_id'])
+            tx.sessions.reject_generation(
+                job['session_id'], reason=reason, retry_at=moment,
+                generation=job.get('generation') or 0)
 
     def mark_job_running(self, job_id):
         with self.unit_of_work() as tx:
@@ -1127,8 +1046,7 @@ class SessionStore:
         rows are acknowledged without change (first writer wins).
         """
         with self.unit_of_work() as tx:
-            row = tx.connection.execute(
-                'SELECT uuid,state,session_id FROM outbox WHERE uuid=?', (uuid,)).fetchone()
+            row = tx.outbox.row(uuid)
             if row is None:
                 return None
             state = row['state']
@@ -1196,20 +1114,11 @@ class SessionStore:
         session = self.require_session(session_id)
         cancelled = 0
         with self.unit_of_work() as tx:
-            expired = tx.connection.execute(
-                "UPDATE outbox SET state='cancelled',error='reply_validity_expired' "
-                "WHERE session_id=? AND kind='reply' AND channel='im' AND state='pending' "
-                'AND delivery_deadline_at IS NOT NULL AND delivery_deadline_at<=?',
-                (session_id, now)).rowcount
-            cancelled += expired
-            for row in tx.connection.execute(
-                    "SELECT uuid,evidence FROM outbox WHERE session_id=? AND kind='reply' "
-                    "AND state='pending' AND channel='im'", (session_id,)).fetchall():
+            cancelled += tx.outbox.expire_by_deadline(session_id, now=now)
+            for row in tx.outbox.pending_replies_with_evidence(session_id):
                 valid = True
                 for key, fingerprint in decode_mapping(row['evidence']).items():
-                    current = tx.connection.execute(
-                        'SELECT body,suppressed FROM context WHERE session_id=? AND sentence_key=?',
-                        (session_id, key)).fetchone()
+                    current = tx.ingest.context_row(session_id, key)
                     if not current or current['suppressed']:
                         valid = False
                         break
@@ -1219,9 +1128,7 @@ class SessionStore:
                         valid = False
                         break
                 if not valid:
-                    tx.connection.execute(
-                        "UPDATE outbox SET state='cancelled',error='reply_expired_or_revised' "
-                        'WHERE uuid=?', (row['uuid'],))
+                    tx.outbox.cancel(row['uuid'], error='reply_expired_or_revised')
                     cancelled += 1
         return cancelled
 
@@ -1236,11 +1143,7 @@ class SessionStore:
     def expire_stuck_sending(self, session_id, *, now):
         """Sending rows past their delivery budget become uncertain (not sent)."""
         with self.unit_of_work() as tx:
-            return tx.connection.execute(
-                "UPDATE outbox SET state='uncertain',error='delivery_budget_exhausted' "
-                "WHERE session_id=? AND channel='im' AND state='sending' "
-                'AND delivery_deadline_at IS NOT NULL AND delivery_deadline_at<=?',
-                (session_id, now)).rowcount
+            return tx.outbox.expire_stuck_sending(session_id, now=now)
 
     @_locked
     def drain_ready(self, session_id):
@@ -1288,30 +1191,16 @@ class SessionStore:
     @staticmethod
     def _expire_due_requests(tx, moment, session_id=None):
         """Atomic TTL transition + claim release; also used before new claims."""
-        query = ("SELECT * FROM subscriptions WHERE state='requested' "
-                 'AND approval_deadline_at IS NOT NULL AND approval_deadline_at<=?')
-        params = (moment,)
-        if session_id is not None:
-            query += ' AND session_id=?'
-            params = (moment, session_id)
-        rows = tx.connection.execute(query, params).fetchall()
+        rows = tx.subscriptions.due(moment, session_id)
         for row in rows:
             tx.subscriptions.settle(row['request_no'], 'expired', now=moment,
                                     closed_by='system')
-            meeting = tx.connection.execute(
-                'SELECT title,meeting_no FROM sessions WHERE session_id=?',
-                (row['session_id'],)).fetchone()
+            meeting = tx.sessions.title_meeting(row['session_id'])
             SessionStore._subscription_notice(tx, row, meeting, 'expired', moment)
-            still_active = tx.connection.execute(
-                'SELECT 1 FROM subscriptions WHERE session_id=? '
-                "AND subscriber_open_id=? AND state IN ('requested','approved') LIMIT 1",
-                (row['session_id'], row['subscriber_open_id'])).fetchone()
-            if still_active is None:
-                tx.connection.execute(
-                    'UPDATE session_claims SET active=0,released_ns=? '
-                    'WHERE user_open_id=? AND session_id=? AND active=1',
-                    (int(moment * 1_000_000_000), row['subscriber_open_id'],
-                     row['session_id']))
+            if not tx.subscriptions.has_live(row['session_id'],
+                                             row['subscriber_open_id']):
+                tx.claims.release(row['subscriber_open_id'], row['session_id'],
+                                  now_ns=int(moment * 1_000_000_000))
         return len(rows)
 
     def expire_subscription_requests(self, session_id=None, *, now=None):
@@ -1333,9 +1222,7 @@ class SessionStore:
                 raise StateError('claim_conflict')  # controller cannot subscribe
             if session['organizer_open_id'] == subscriber_open_id:
                 raise StateError('not_owner')  # organizer cannot subscribe C-owned session
-            claim = tx.connection.execute(
-                'SELECT session_id,kind FROM session_claims WHERE user_open_id=? AND active=1',
-                (subscriber_open_id,)).fetchone()
+            claim = tx.claims.active_for(subscriber_open_id)
             if claim is not None and claim['session_id'] != session_id:
                 raise StateError('claim_conflict')
             latest = tx.subscriptions.latest_for(session_id, subscriber_open_id)
@@ -1348,18 +1235,13 @@ class SessionStore:
                             'approval_deadline_at': latest['approval_deadline_at']}
             row = tx.subscriptions.insert(session_id, subscriber_open_id, now=moment,
                                           approval_deadline_at=moment + approval_ttl_s)
-            tx.connection.execute(
-                '''INSERT INTO session_claims(user_open_id,session_id,kind,active,created_ns)
-                   VALUES (?,?,'subscriber',1,?)
-                   ON CONFLICT(user_open_id,session_id) DO UPDATE SET
-                     active=1, released_ns=NULL''',
-                (subscriber_open_id, session_id, ns))
+            tx.claims.activate(subscriber_open_id, session_id, 'subscriber',
+                               now_ns=ns)
             record_effect(tx, operation_id, {
                 'request_no': row['request_no'], 'state': 'requested',
                 'session_id': session_id, 'title': session['title'],
                 'meeting_no': session['meeting_no'], 'owner_open_id': session['owner_open_id']})
-            profile = tx.connection.execute(
-                'SELECT user_id,name FROM users WHERE open_id=?',(subscriber_open_id,)).fetchone()
+            profile = tx.identity.profile(subscriber_open_id)
             display = ((profile['user_id'] or profile['name']) if profile else None) or subscriber_open_id
             emit(tx, 'subscription.requested', [session['owner_open_id']], {
                 'request_no': row['request_no'], 'session_id': session_id,
@@ -1398,11 +1280,8 @@ class SessionStore:
                 closed_by='owner' if decision == 'deny' else None)
             self._subscription_notice(tx, row, session, settled['state'], moment)
             if settled['state'] == 'denied':
-                tx.connection.execute(
-                    'UPDATE session_claims SET active=0,released_ns=? '
-                    'WHERE user_open_id=? AND session_id=? AND active=1',
-                    (int(moment * 1_000_000_000), row['subscriber_open_id'],
-                     row['session_id']))
+                tx.claims.release(row['subscriber_open_id'], row['session_id'],
+                                  now_ns=int(moment * 1_000_000_000))
             record_effect(tx, operation_id, {'request_no':request_no,'state':settled['state']})
         return {'request_no': request_no, 'state': settled['state']}
 
@@ -1426,11 +1305,8 @@ class SessionStore:
                                               expected=row['state'],
                                               closed_by='owner' if caller_is_owner
                                               else 'subscriber')
-            tx.connection.execute(
-                'UPDATE session_claims SET active=0,released_ns=? '
-                'WHERE user_open_id=? AND session_id=? AND active=1',
-                (int(moment * 1_000_000_000), row['subscriber_open_id'],
-                 row['session_id']))
+            tx.claims.release(row['subscriber_open_id'], row['session_id'],
+                              now_ns=int(moment * 1_000_000_000))
             if row['state'] == 'approved':
                 keep = set(tx.subscriptions.approved_recipients(row['session_id'],
                                                                 session['owner_open_id']))

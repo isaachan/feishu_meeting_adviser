@@ -188,6 +188,50 @@ class JobRepository:
         self.connection.execute(
             'UPDATE jobs SET state=? WHERE state=?', (JobState.PENDING, JobState.RUNNING))
 
+    def pending_for(self, session_id: str) -> list[dict]:
+        return [dict(row) for row in self.connection.execute(
+            "SELECT job_id,snapshot FROM jobs WHERE session_id=? "
+            "AND state IN ('pending','running')", (session_id,))]
+
+    def pending_snapshots_before(self, session_id: str, generation: int) -> list[dict]:
+        return [dict(row) for row in self.connection.execute(
+            "SELECT job_id,snapshot FROM jobs WHERE session_id=? AND state='pending' "
+            'AND generation<?', (session_id, generation))]
+
+    def abandon_with_snapshot(self, job_id: str, snapshot: str) -> None:
+        self.connection.execute(
+            "UPDATE jobs SET state='abandoned',snapshot=? WHERE job_id=?",
+            (snapshot, job_id))
+
+    def insert_if_absent(self, *, job_id: str, session_id: str, generation: int,
+                         snapshot: str, role_version: str, created_ns: int,
+                         context_version: str | None) -> None:
+        self.connection.execute(
+            'INSERT OR IGNORE INTO jobs(job_id,session_id,generation,snapshot,role_version,'
+            'created_ns,context_version) VALUES (?,?,?,?,?,?,?)',
+            (job_id, session_id, generation, snapshot, role_version, created_ns,
+             context_version))
+
+    def replace_pending_snapshot(self, job_id: str, snapshot: str) -> None:
+        self.connection.execute(
+            "UPDATE jobs SET snapshot=? WHERE job_id=? AND state='pending'",
+            (snapshot, job_id))
+
+    def count_inflight(self, session_id: str) -> int:
+        return self.connection.execute(
+            "SELECT count(*) FROM jobs WHERE session_id=? "
+            "AND state IN ('pending','running')", (session_id,)).fetchone()[0]
+
+    def abandon_pending(self, session_id: str) -> None:
+        self.connection.execute(
+            "UPDATE jobs SET state='abandoned' WHERE session_id=? "
+            "AND state IN ('pending','running')", (session_id,))
+
+    def abandon_if_active(self, job_id: str) -> None:
+        self.connection.execute(
+            "UPDATE jobs SET state='abandoned' "
+            "WHERE job_id=? AND state IN ('pending','running')", (job_id,))
+
 
 class SessionRepository:
     def __init__(self, connection: sqlite3.Connection, checkpoint: FaultHook):
@@ -235,6 +279,141 @@ class SessionRepository:
             (until, session_id)).rowcount
         if changed != 1:
             raise StorageError('unknown adviser session')
+
+    def find_binding(self, meeting_no: str, event_calendar_id: str,
+                     event_id: str) -> dict | None:
+        row = self.connection.execute(
+            "SELECT * FROM sessions WHERE meeting_no=? AND event_calendar_id=? "
+            "AND event_id=? AND phase IN ('running','paused') "
+            'ORDER BY started_at DESC LIMIT 1',
+            (meeting_no, event_calendar_id, event_id)).fetchone()
+        return dict(row) if row else None
+
+    def find_instance(self, key: str) -> dict | None:
+        row = self.connection.execute(
+            "SELECT * FROM sessions WHERE meeting_instance_key=? "
+            "AND phase IN ('running','paused','draining') "
+            'ORDER BY started_at DESC LIMIT 1', (key,)).fetchone()
+        return dict(row) if row else None
+
+    def find_vc(self, vc_meeting_id: str) -> dict | None:
+        row = self.connection.execute(
+            "SELECT * FROM sessions WHERE vc_meeting_id=? "
+            "AND phase IN ('running','paused','draining') "
+            'ORDER BY started_at DESC LIMIT 1', (vc_meeting_id,)).fetchone()
+        return dict(row) if row else None
+
+    def insert(self, *, session_id: str, owner_open_id: str, meeting_no: str,
+               title: str, event_calendar_id: str, event_id: str, instance_key: str,
+               stream_token: str, organizer_open_id: str, material_version: str | None,
+               material_state: str, created_ns: int, started_at: float,
+               idle_timeout_s: int, vc_meeting_id: str | None) -> None:
+        self.connection.execute(
+            '''INSERT INTO sessions(
+                   session_id,owner_open_id,meeting_no,title,
+                   event_calendar_id,event_id,meeting_instance_key,phase,
+                   stream_token,organizer_open_id,material_version,
+                   material_state,created_ns,started_at,last_audio_at,
+                   idle_timeout_s,vc_meeting_id)
+               VALUES (?,?,?,?,?,?,?,'running',?,?,?,?,?,?,?,?,?)''',
+            (session_id, owner_open_id, meeting_no, title[:200],
+             event_calendar_id, event_id, instance_key, stream_token, organizer_open_id,
+             material_version, material_state, created_ns, started_at, started_at,
+             idle_timeout_s, vc_meeting_id))
+
+    def phase(self, session_id: str) -> str | None:
+        row = self.connection.execute(
+            'SELECT phase FROM sessions WHERE session_id=?', (session_id,)).fetchone()
+        return row['phase'] if row else None
+
+    def transition(self, session_id: str, phase: str, *, ended_ns: int | None,
+                   deadline: float | None) -> None:
+        self.connection.execute(
+            'UPDATE sessions SET phase=?,ended_ns=?,drain_deadline_at='
+            'COALESCE(?,drain_deadline_at) WHERE session_id=?',
+            (phase, ended_ns, deadline, session_id))
+
+    def set_drain_deadline(self, session_id: str, deadline: float) -> None:
+        self.connection.execute(
+            "UPDATE sessions SET drain_deadline_at=? WHERE session_id=? "
+            "AND phase='draining' AND drain_deadline_at IS NULL",
+            (deadline, session_id))
+
+    def record_observation(self, session_id: str, *, presence: str, observed_at: float) -> None:
+        self.connection.execute(
+            'UPDATE sessions SET owner_presence=?,observed_at=? WHERE session_id=?',
+            (presence, observed_at, session_id))
+
+    def apply_observation(self, session_id: str, *, phase: str, presence: str,
+                          observed_at: float, deadline: float | None) -> None:
+        self.connection.execute(
+            'UPDATE sessions SET phase=?,owner_presence=?,observed_at=?,'
+            'drain_deadline_at=CASE WHEN ? IS NULL THEN drain_deadline_at ELSE ? END '
+            'WHERE session_id=?',
+            (phase, presence, observed_at, deadline, deadline, session_id))
+
+    def other_active_same_meeting(self, meeting_no: str, session_id: str) -> bool:
+        row = self.connection.execute(
+            "SELECT 1 FROM sessions WHERE meeting_no=? AND session_id!=? "
+            "AND phase IN ('running','paused') LIMIT 1",
+            (meeting_no, session_id)).fetchone()
+        return row is not None
+
+    def bind_vc(self, session_id: str, meeting_id: str) -> None:
+        self.connection.execute(
+            'UPDATE sessions SET vc_meeting_id=? WHERE session_id=? '
+            'AND vc_meeting_id IS NULL', (meeting_id, session_id))
+
+    def acquire_lease(self, session_id: str, owner: str, *, expires_at: float,
+                      now: float) -> bool:
+        changed = self.connection.execute(
+            '''UPDATE sessions SET lease_owner=?,lease_expires_at=?
+               WHERE session_id=? AND (lease_owner IS NULL OR lease_expires_at<? OR lease_owner=?)''',
+            (owner, expires_at, session_id, now, owner)).rowcount
+        return changed == 1
+
+    def lease_owner(self, session_id: str) -> str | None:
+        row = self.connection.execute(
+            'SELECT lease_owner FROM sessions WHERE session_id=?', (session_id,)).fetchone()
+        return row['lease_owner'] if row else None
+
+    def clear_leases(self) -> None:
+        self.connection.execute(
+            'UPDATE sessions SET lease_owner=NULL, lease_expires_at=NULL '
+            'WHERE lease_owner IS NOT NULL')
+
+    def release_lease(self, session_id: str, owner: str) -> None:
+        self.connection.execute(
+            'UPDATE sessions SET lease_owner=NULL,lease_expires_at=NULL '
+            'WHERE session_id=? AND lease_owner=?', (session_id, owner))
+
+    def record_audio(self, session_id: str, *, now: float) -> None:
+        self.connection.execute(
+            'UPDATE sessions SET last_audio_at=MAX(COALESCE(last_audio_at,0),?) '
+            'WHERE session_id=?', (now, session_id))
+
+    def settle_decided_generation(self, session_id: str) -> None:
+        self.connection.execute(
+            'UPDATE sessions SET decided_generation=generation,error=NULL,retry_at=0 '
+            'WHERE session_id=?', (session_id,))
+
+    def reject_generation(self, session_id: str, *, reason: str, retry_at: float,
+                          generation: int) -> None:
+        self.connection.execute(
+            'UPDATE sessions SET error=?,retry_at=?,'
+            'decided_generation=MAX(decided_generation,?) WHERE session_id=?',
+            (reason, retry_at, generation, session_id))
+
+    def end(self, session_id: str, *, ended_ns: int, diagnostics: str) -> None:
+        self.connection.execute(
+            "UPDATE sessions SET phase='ended',ended_ns=?,drain_diagnostics=? "
+            'WHERE session_id=?', (ended_ns, diagnostics, session_id))
+
+    def title_meeting(self, session_id: str) -> dict | None:
+        row = self.connection.execute(
+            'SELECT title,meeting_no FROM sessions WHERE session_id=?',
+            (session_id,)).fetchone()
+        return dict(row) if row else None
 
 
 class ReplyOutboxRepository:
@@ -339,6 +518,55 @@ class ReplyOutboxRepository:
                     "UPDATE outbox SET state='cancelled',error='destination_disabled' "
                     "WHERE uuid=?", (row['uuid'],))
 
+    def row(self, message_uuid: str) -> dict | None:
+        row = self.connection.execute(
+            'SELECT uuid,state,session_id FROM outbox WHERE uuid=?',
+            (message_uuid,)).fetchone()
+        return dict(row) if row else None
+
+    def count(self, session_id: str, *, state: str, channel: str,
+              kind: str = 'reply') -> int:
+        return self.connection.execute(
+            'SELECT count(*) FROM outbox WHERE session_id=? AND kind=? '
+            'AND channel=? AND state=?',
+            (session_id, kind, channel, state)).fetchone()[0]
+
+    def pending_replies_with_evidence(self, session_id: str) -> list[dict]:
+        return [dict(row) for row in self.connection.execute(
+            "SELECT uuid,evidence FROM outbox WHERE session_id=? AND kind='reply' "
+            "AND state='pending' AND channel='im'", (session_id,))]
+
+    def cancel(self, message_uuid: str, *, error: str) -> None:
+        self.connection.execute(
+            "UPDATE outbox SET state='cancelled',error=? WHERE uuid=?",
+            (error, message_uuid))
+
+    def cancel_pending_replies(self, session_id: str, *, error: str) -> None:
+        self.connection.execute(
+            "UPDATE outbox SET state='cancelled',error=? "
+            "WHERE session_id=? AND kind='reply' AND state='pending'",
+            (error, session_id))
+
+    def mark_sending_uncertain(self, session_id: str, *, error: str) -> None:
+        self.connection.execute(
+            "UPDATE outbox SET state='uncertain',error=? "
+            "WHERE session_id=? AND kind='reply' AND state='sending'",
+            (error, session_id))
+
+    def expire_by_deadline(self, session_id: str, *, now: float) -> int:
+        return self.connection.execute(
+            "UPDATE outbox SET state='cancelled',error='reply_validity_expired' "
+            "WHERE session_id=? AND kind='reply' AND channel='im' AND state='pending' "
+            'AND delivery_deadline_at IS NOT NULL AND delivery_deadline_at<=?',
+            (session_id, now)).rowcount
+
+    def expire_stuck_sending(self, session_id: str, *, now: float) -> int:
+        return self.connection.execute(
+            "UPDATE outbox SET state='uncertain',error='delivery_budget_exhausted' "
+            "WHERE session_id=? AND channel='im' AND state='sending' "
+            'AND delivery_deadline_at IS NOT NULL AND delivery_deadline_at<=?',
+            (session_id, now)).rowcount
+
 
 class SubscriptionRepository:
     def __init__(self, connection: sqlite3.Connection, checkpoint: FaultHook):
@@ -393,6 +621,32 @@ class SubscriptionRepository:
         recipients = {row['subscriber_open_id'] for row in rows}
         recipients.add(owner_open_id)  # 组织者行：建会即写入的等价物
         return tuple(sorted(recipients))
+
+    def due(self, moment: float, session_id: str | None = None) -> list[dict]:
+        query = ("SELECT * FROM subscriptions WHERE state='requested' "
+                 'AND approval_deadline_at IS NOT NULL AND approval_deadline_at<=?')
+        params: tuple = (moment,)
+        if session_id is not None:
+            query += ' AND session_id=?'
+            params = (moment, session_id)
+        return [dict(row) for row in self.connection.execute(query, params)]
+
+    def pending(self, session_id: str) -> list[dict]:
+        return [dict(row) for row in self.connection.execute(
+            "SELECT * FROM subscriptions WHERE session_id=? AND state='requested'",
+            (session_id,))]
+
+    def has_live(self, session_id: str, subscriber_open_id: str) -> bool:
+        row = self.connection.execute(
+            'SELECT 1 FROM subscriptions WHERE session_id=? '
+            "AND subscriber_open_id=? AND state IN ('requested','approved') LIMIT 1",
+            (session_id, subscriber_open_id)).fetchone()
+        return row is not None
+
+    def expire_pending(self, session_id: str, *, now_ns: int) -> int:
+        return self.connection.execute(
+            "UPDATE subscriptions SET state='expired',closed_by='system',decided_ns=? "
+            "WHERE session_id=? AND state='requested'", (now_ns, session_id)).rowcount
 
 
 class IdempotencyRepository:
@@ -486,6 +740,11 @@ class IngestRepository:
             'UPDATE sources SET lost_from=?,lost_to=? WHERE session_id=? AND source=?',
             (lost_from, lost_to, session_id, source))
 
+    def mark_all_lost(self, session_id: str) -> None:
+        self.connection.execute(
+            "UPDATE sources SET state='lost' WHERE session_id=? AND state='live'",
+            (session_id,))
+
     def source_states(self, session_id: str) -> list[str]:
         return [row['state'] for row in self.connection.execute(
             'SELECT state FROM sources WHERE session_id=?', (session_id,))]
@@ -539,6 +798,47 @@ class IngestRepository:
         row = self.connection.execute(
             'SELECT body FROM session_materials WHERE session_id=?', (session_id,)).fetchone()
         return row['body'] if row else None
+class ClaimsRepository:
+    def __init__(self, connection: sqlite3.Connection):
+        self.connection = connection
+
+    def active_for(self, user_open_id: str) -> dict | None:
+        row = self.connection.execute(
+            'SELECT * FROM session_claims WHERE user_open_id=? AND active=1',
+            (user_open_id,)).fetchone()
+        return dict(row) if row else None
+
+    def activate(self, user_open_id: str, session_id: str, kind: str, *,
+                 now_ns: int) -> None:
+        self.connection.execute(
+            '''INSERT INTO session_claims(user_open_id,session_id,kind,active,created_ns)
+               VALUES (?,?,?,1,?)
+               ON CONFLICT(user_open_id,session_id) DO UPDATE SET
+                 active=1, released_ns=NULL''',
+            (user_open_id, session_id, kind, now_ns))
+
+    def release(self, user_open_id: str, session_id: str, *, now_ns: int) -> None:
+        self.connection.execute(
+            'UPDATE session_claims SET active=0,released_ns=? '
+            'WHERE user_open_id=? AND session_id=? AND active=1',
+            (now_ns, user_open_id, session_id))
+
+    def release_session(self, session_id: str, *, now_ns: int) -> None:
+        self.connection.execute(
+            'UPDATE session_claims SET active=0,released_ns=? '
+            'WHERE session_id=? AND active=1', (now_ns, session_id))
+
+
+class IdentityRepository:
+    def __init__(self, connection: sqlite3.Connection):
+        self.connection = connection
+
+    def profile(self, open_id: str) -> dict | None:
+        row = self.connection.execute(
+            'SELECT user_id,name FROM users WHERE open_id=?', (open_id,)).fetchone()
+        return dict(row) if row else None
+
+
 
 
 class UnitOfWork:
@@ -557,6 +857,8 @@ class UnitOfWork:
         self.idempotency = IdempotencyRepository(connection)
         self.control = ControlRepository(connection)
         self.ingest = IngestRepository(connection)
+        self.claims = ClaimsRepository(connection)
+        self.identity = IdentityRepository(connection)
 
     def __enter__(self):
         if self._lock is not None:
