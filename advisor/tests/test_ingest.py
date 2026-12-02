@@ -15,6 +15,7 @@ from tempfile import TemporaryDirectory
 import websockets
 
 from advisor.ingest import IngestServer
+from advisor.stt_client import StopResult
 from advisor.store import SessionStore
 
 from fakes import JsonLogCapture
@@ -25,12 +26,15 @@ def frame(sequence, samples=1600):
 
 
 class FakeSink:
-    def __init__(self, on_final, *, feed_delay=0.0):
+    def __init__(self, on_final, *, feed_delay=0.0, close_result=None, tail=''):
         self.on_final = on_final
         self.feed_delay = feed_delay
+        self.close_result = close_result or StopResult(True)
+        self.tail = tail
         self.frames = []
         self.gaps = 0
         self.closed = False
+        self.close_calls = 0
 
     async def feed(self, pcm):
         if self.feed_delay:
@@ -41,7 +45,11 @@ class FakeSink:
         self.gaps += 1
 
     async def close(self):
+        self.close_calls += 1
+        if not self.closed and self.tail:
+            self.on_final(self.tail, 0, 16000, 'tail')
         self.closed = True
+        return self.close_result
 
 
 class FakeFactory:
@@ -50,7 +58,9 @@ class FakeFactory:
         self.sinks = []
 
     def open(self, session_id, source, on_final):
-        sink = FakeSink(on_final, feed_delay=self.feed_delay)
+        sink = FakeSink(on_final, feed_delay=self.feed_delay,
+                        close_result=getattr(self, 'close_result', None),
+                        tail=getattr(self, 'tail', ''))
         self.sinks.append(sink)
         return sink
 
@@ -209,6 +219,34 @@ class HappyPathTests(IngestBase):
         sink = self.factory.sinks[0]
         self.assertEqual(sink.gaps, 2)
         self.assertEqual(len(sink.frames), 2)
+
+
+class StreamEndHandshakeTests(IngestBase):
+    def test_tail_final_is_stored_before_source_is_drained(self):
+        self.factory.tail = '收尾句'
+        ws = self.client()
+        self.send(ws, self.start_payload())
+        self.recv(ws)
+        self.send(ws, json.dumps({'type': 'stream_end', 'last_sequence': 0}))
+        self.assertEqual(json.loads(self.recv(ws))['type'], 'stopped')
+        self.wait_closed(ws)
+        self.wait_source_released()
+        self.assertEqual(self.store.context_count(self.session_id), 1)
+        self.assertEqual(self.store.source_row(self.session_id, 'loopback')['state'],
+                         'drained')
+
+    def test_stt_shutdown_failure_is_reported_and_source_not_drained(self):
+        self.factory.close_result = StopResult(False, 'no stopped within 10.0s')
+        ws = self.client()
+        self.send(ws, self.start_payload())
+        self.recv(ws)
+        self.send(ws, json.dumps({'type': 'stream_end', 'last_sequence': 0}))
+        message = json.loads(self.recv(ws))
+        self.assertEqual((message['type'], message['code']), ('error', 'internal'))
+        self.wait_closed(ws)
+        self.wait_source_released()
+        self.assertEqual(self.store.source_row(self.session_id, 'loopback')['state'],
+                         'live')
 
 
 class RejectionTests(IngestBase):

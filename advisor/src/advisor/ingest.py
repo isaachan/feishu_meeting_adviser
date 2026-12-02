@@ -21,6 +21,7 @@ import websockets
 from .errors import StorageError
 from meeting_shared.jsonlog import bind_log_context
 from .models import Caption
+from .stt_client import StopResult
 from .store import SessionStore
 
 LOG = logging.getLogger(__name__)
@@ -39,7 +40,7 @@ class IngestError(Exception):
 class SttSession(Protocol):
     async def feed(self, pcm: bytes) -> None: ...
     async def gap(self) -> None: ...
-    async def close(self) -> None: ...
+    async def close(self) -> StopResult: ...
 
 
 class SttSessionFactory(Protocol):
@@ -148,6 +149,7 @@ class _Connection:
         self.speaker = '本机'
         self.claimed = False
         self.sink: SttSession | None = None
+        self.sink_finalized = False
         self.acked = 0
         self.last_seq = 0
         self.since_ack = 0
@@ -330,9 +332,15 @@ class _Connection:
             idle_task.cancel()
             if self.sink is not None:
                 try:
-                    await self.sink.close()
+                    result = await self.sink.close()
                 except Exception:
-                    pass
+                    LOG.exception('ingest stt cleanup failed: session=%s source=%s',
+                                  self.session_id, self.source)
+                else:
+                    if not self.sink_finalized and result is not None and not result.ok:
+                        LOG.warning('ingest stt cleanup incomplete: session=%s '
+                                    'source=%s reason=%s', self.session_id,
+                                    self.source, result.reason)
             if self.session_id:
                 LOG.info('ingest closed: session=%s source=%s frames=%s last_seq=%s '
                          'acked=%s dropped=%s', self.session_id, self.source,
@@ -387,6 +395,22 @@ class _Connection:
         if type(last) is not int or last != self.last_seq or last < self.acked:
             raise IngestError('bad_message', 'invalid last_sequence')
         self.store.source_ack(self.session_id, self.source, last)
+        # Keep receiving through the STT reader until the tail final and the
+        # `stopped` ack arrive; only then is the source really drained.
+        try:
+            result = await self._sink().close()
+        except Exception:
+            LOG.exception('ingest stt close failed: session=%s source=%s',
+                          self.session_id, self.source)
+            self.sink_finalized = True
+            await self.fail('internal', 'source recognition shutdown failed')
+            return
+        self.sink_finalized = True
+        if not result.ok:
+            LOG.warning('ingest stt not drained: session=%s source=%s reason=%s',
+                        self.session_id, self.source, result.reason)
+            await self.fail('internal', 'source recognition shutdown failed')
+            return
         self.store.mark_source_drained(self.session_id, self.source, last)
         LOG.info('ingest stream_end: session=%s source=%s last_sequence=%s frames=%s',
                  self.session_id, self.source, last, self.frames)
