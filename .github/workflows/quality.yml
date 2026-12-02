@@ -98,7 +98,7 @@ jobs:
             admin-site/pyproject.toml
             prompt-studio/pyproject.toml
             shared/pyproject.toml
-      - run: python -m pip install -e './recorder[dev]' -e ./advisor -e ./bot -e ./auth -e ./stt-server -e ./llm-gateway -e ./gui -e './prompt-studio[dev]' -e ./shared
+      - run: python -m pip install -e ./shared -e './recorder[dev]' -e ./advisor -e ./bot -e ./auth -e ./stt-server -e ./llm-gateway -e ./gui -e './prompt-studio[dev]'
       - run: ruff check --config advisor/pyproject.toml integrations
       - run: python -m unittest discover -s integrations -v
       - run: python -m unittest discover -s prompt-studio/tests -v
