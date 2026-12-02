@@ -747,26 +747,13 @@ class AdvisorApi:
         status = body.get('status')
         if status not in ('sending', 'sent', 'uncertain'):
             raise ApiError(400, 'bad_message', 'status must be sending|sent|uncertain')
-        row = self.store.outbox_row(uuid)
+        row = self.store.ack_outbox(
+            uuid, status, error=body.get('error') or 'uncertain', now=self.clock())
         if row is None:
             raise ApiError(404, 'not_found', 'unknown outbox row')
-        assert row is not None
-        if status == 'sending':
-            # Two-phase send (v2 §1.3): claim before touching Feishu so a
-            # crashed sender lands in recoverable `sending`, never a blind resend.
-            if row['state'] == 'pending':
-                self.store.mark_sending(uuid)
-            return {'uuid': uuid, 'state': 'acknowledged'}
-        if row['state'] == 'pending':
-            self.store.mark_sending(uuid)
-        if row['state'] in ('pending', 'sending'):
-            if status == 'sent':
-                self.store.mark_sent(uuid, now=self.clock(), interval=0)
-            else:
-                self.store.mark_send_error(uuid, body.get('error') or 'uncertain',
-                                           uncertain=True)
-            LOG.info('outbox result: uuid=%s status=%s session=%s', uuid, status,
-                     row['session_id'])
+        if status != 'sending' and row['state'] in ('pending', 'sending'):
+            LOG.info('outbox result: uuid=%s status=%s session=%s',
+                     uuid, status, row['session_id'])
         return {'uuid': uuid, 'state': 'acknowledged'}
 
     # -- GUI face (CONTRACT_ADVISOR_API §8) -------------------------------------

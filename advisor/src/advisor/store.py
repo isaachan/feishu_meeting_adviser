@@ -1247,11 +1247,32 @@ class SessionStore:
 
     # -- outbox transport surface -------------------------------------------
 
-    @_locked
-    def outbox_row(self, uuid):
-        row = self._db.execute(
-            'SELECT uuid,state,session_id FROM outbox WHERE uuid=?', (uuid,)).fetchone()
-        return dict(row) if row is not None else None
+    def ack_outbox(self, uuid, status, *, error='uncertain', now):
+        """Atomically apply a sender callback (claim + transition) for one row.
+
+        Returns the pre-transition row, or None when unknown. Already-terminal
+        rows are acknowledged without change (first writer wins).
+        """
+        with self.unit_of_work() as tx:
+            row = tx.connection.execute(
+                'SELECT uuid,state,session_id FROM outbox WHERE uuid=?', (uuid,)).fetchone()
+            if row is None:
+                return None
+            state = row['state']
+            if status == 'sending':
+                if state == 'pending':
+                    tx.outbox.claim_sending(uuid)
+                return dict(row)
+            if state not in ('pending', 'sending'):
+                return dict(row)
+            if state == 'pending':
+                tx.outbox.claim_sending(uuid)
+            if status == 'sent':
+                sent = tx.outbox.confirm_sent(uuid, now=now)
+                tx.sessions.set_cooldown(sent['session_id'], now)
+            else:
+                tx.outbox.mark_error(uuid, error, uncertain=True)
+            return dict(row)
 
     @_locked
     def next_reply(self, session_id, *, now):
