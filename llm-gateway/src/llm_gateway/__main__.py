@@ -50,6 +50,10 @@ def parser():
                        help='trusted HTTPS Jira Data Center base URL for read-only queries')
     serve.add_argument('--runtime-dir', type=Path, default=None,
                        help='base directory for isolated backend runtimes')
+    serve.add_argument('--opencode-seed-dir', type=Path, default=None,
+                       help='seed directory for opencode external artifacts '
+                            '(models catalog, ripgrep, plugin dependencies); '
+                            'default: opencode-seed/ next to the database')
     return root
 
 
@@ -72,7 +76,8 @@ def backend_factory(options):
                 skills_dir=options.skills_dir, auth_url=options.auth_url,
                 noam_bin=options.noam_bin, jira_url=options.jira_url,
                 nsdp_cache_db=getattr(options, 'nsdp_cache_db', None),
-                prompt_dir=options.prompt_dir)
+                prompt_dir=options.prompt_dir,
+                seed_dir=getattr(options, 'opencode_seed_dir', None))
         raise ValueError('unsupported backend')
     return factory
 
@@ -97,6 +102,8 @@ def main(argv=None):
                                              noam_bin=args.noam_bin, timeout_s=120))
         release_cache = OwnerReleaseCache(catalog_path)
         args.nsdp_cache_db = catalog_path
+        if args.opencode_seed_dir is None:
+            args.opencode_seed_dir = database.with_name('opencode-seed')
         service = GatewayService(store, limits=Limits(queue=args.queue), catalogs=catalogs)
         scheduler = ExecutionScheduler(store, backend_factory(args), workers=args.workers,
                                        prompt_dir=args.prompt_dir)

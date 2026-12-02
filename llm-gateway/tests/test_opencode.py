@@ -1,8 +1,11 @@
 """Gateway-side OpenCode adapter against a synthetic HTTP peer."""
 from pathlib import Path
 import json
+import stat
+import sys
 import tempfile
 import threading
+import time
 import unittest
 
 from llm_gateway.backends.base import BackendError
@@ -251,6 +254,144 @@ class OpenCodeBackendTests(unittest.TestCase):
         self.assertGreater(trace['active_tools'][0]['running_ms'], 0)
         self.assertIn('synthetic provider stalled', backend.diagnostics['stderr_tail'])
         self.assertGreater(backend.diagnostics['stderr_bytes'], 0)
+
+    # ---- external artifact seeding ----
+
+    def seed_dir(self) -> Path:
+        return self.root / 'seed'
+
+    def make_seed(self) -> Path:
+        seed = self.seed_dir()
+        seed.mkdir()
+        (seed / 'models.json').write_text('{"synthetic": {}}')
+        (seed / 'rg').write_text('rg-bytes')
+        (seed / 'package.json').write_text(
+            '{"dependencies": {"@opencode-ai/plugin": "1.19.6"}}')
+        (seed / 'package-lock.json').write_text('{"lock": true}')
+        package = seed / 'node_modules' / 'pkg'
+        package.mkdir(parents=True)
+        (package / 'bin.js').write_text('#!/usr/bin/env node\n')
+        (package / 'bin.js').chmod(0o755)
+        return seed
+
+    def seeded_backend(self) -> OpenCodeBackend:
+        backend = self.backend('reply')
+        backend.seed_dir = self.seed_dir()
+        backend.runtime = self.root / 'runtime' / 'run-seed'
+        backend.password = 'synthetic-password'
+        backend.owner_open_id = 'ou_A'
+        return backend
+
+    def test_environment_seeds_runtime_with_vendored_artifacts(self):
+        self.make_seed()
+        backend = self.seeded_backend()
+        backend._environment()
+        cache = backend.runtime / 'cache' / 'opencode'
+        config = backend.runtime / 'config' / 'opencode'
+        self.assertEqual((cache / 'models.json').read_text(), '{"synthetic": {}}')
+        self.assertEqual((cache / 'bin' / 'rg').read_text(), 'rg-bytes')
+        self.assertEqual((config / 'package.json').read_text(),
+                         '{"dependencies": {"@opencode-ai/plugin": "1.19.6"}}')
+        self.assertEqual((config / 'package-lock.json').read_text(), '{"lock": true}')
+        tree = config / 'node_modules' / 'pkg' / 'bin.js'
+        self.assertEqual(tree.read_text(), '#!/usr/bin/env node\n')
+        self.assertEqual(stat.S_IMODE(tree.stat().st_mode), 0o755)
+        # The catalog copy must look fresh so models-dev skips its background fetch.
+        self.assertLess(time.time() - (cache / 'models.json').stat().st_mtime, 60)
+        # Seeding is idempotent for an already populated runtime.
+        (cache / 'models.json').write_text('{"local": {}}')
+        backend._seed_runtime()
+        self.assertEqual((cache / 'models.json').read_text(), '{"local": {}}')
+
+    def test_seed_runtime_ignores_symlinked_or_oversized_items(self):
+        seed = self.seed_dir()
+        seed.mkdir()
+        outside = self.root / 'outside.json'
+        outside.write_text('{}')
+        (seed / 'models.json').symlink_to(outside)
+        (seed / 'rg').write_text('0123456789')
+        backend = self.seeded_backend()
+        module = sys.modules[OpenCodeBackend.__module__]
+        previous = module.SEED_RG_MAX_BYTES
+        module.SEED_RG_MAX_BYTES = 4
+        try:
+            backend._seed_runtime()
+        finally:
+            module.SEED_RG_MAX_BYTES = previous
+        cache = backend.runtime / 'cache' / 'opencode'
+        self.assertFalse((cache / 'models.json').exists())
+        self.assertFalse((cache / 'bin' / 'rg').exists())
+
+    def test_seed_runtime_without_seed_directory_is_a_noop(self):
+        backend = self.seeded_backend()
+        backend._seed_runtime()
+        self.assertFalse((backend.runtime / 'cache').exists())
+
+    def fake_runtime_artifacts(self, backend: OpenCodeBackend) -> None:
+        backend.runtime = self.root / 'runtime' / 'run-harvest'
+        cache = backend.runtime / 'cache' / 'opencode'
+        config = backend.runtime / 'config' / 'opencode'
+        (cache / 'models.json').parent.mkdir(parents=True)
+        (cache / 'bin').mkdir(parents=True)
+        (config / 'node_modules' / 'pkg').mkdir(parents=True)
+        (cache / 'models.json').write_text('{"synthetic": {}}')
+        (cache / 'bin' / 'rg').write_text('rg-bytes')
+        (config / 'package.json').write_text(
+            '{"dependencies": {"@opencode-ai/plugin": "1.19.6"}}')
+        (config / 'package-lock.json').write_text('{"lock": true}')
+        (config / 'node_modules' / 'pkg' / 'bin.js').write_text('x')
+
+    def test_harvest_seed_persists_artifacts_and_skips_when_current(self):
+        backend = self.seeded_backend()
+        self.fake_runtime_artifacts(backend)
+        backend._harvest_seed()
+        seed = self.seed_dir()
+        self.assertEqual((seed / 'models.json').read_text(), '{"synthetic": {}}')
+        self.assertEqual((seed / 'rg').read_text(), 'rg-bytes')
+        self.assertTrue((seed / 'node_modules' / 'pkg' / 'bin.js').is_file())
+        self.assertEqual((seed / 'package.json').read_text(),
+                         '{"dependencies": {"@opencode-ai/plugin": "1.19.6"}}')
+        stamp = (seed / 'models.json').stat().st_mtime_ns
+        time.sleep(0.01)
+        backend._harvest_seed()
+        self.assertEqual((seed / 'models.json').stat().st_mtime_ns, stamp)
+
+    def test_harvest_seed_refreshes_when_the_plugin_manifest_drifts(self):
+        backend = self.seeded_backend()
+        self.fake_runtime_artifacts(backend)
+        backend._harvest_seed()
+        (backend.runtime / 'config' / 'opencode' / 'package.json').write_text(
+            '{"dependencies": {"@opencode-ai/plugin": "9.9.9"}}')
+        backend._harvest_seed()
+        self.assertEqual((self.seed_dir() / 'package.json').read_text(),
+                         '{"dependencies": {"@opencode-ai/plugin": "9.9.9"}}')
+
+    def test_harvest_seed_is_a_noop_without_artifacts(self):
+        backend = self.seeded_backend()
+        backend._harvest_seed()
+        self.assertFalse(self.seed_dir().exists())
+
+    def test_harvested_seed_reseeds_a_fresh_runtime(self):
+        backend = self.seeded_backend()
+        self.fake_runtime_artifacts(backend)
+        backend._harvest_seed()
+        other = self.seeded_backend()
+        other.runtime = self.root / 'runtime' / 'run-reseed'
+        other._seed_runtime()
+        cache = other.runtime / 'cache' / 'opencode'
+        config = other.runtime / 'config' / 'opencode'
+        self.assertEqual((cache / 'models.json').read_text(), '{"synthetic": {}}')
+        self.assertEqual((cache / 'bin' / 'rg').read_text(), 'rg-bytes')
+        self.assertTrue((config / 'node_modules' / 'pkg' / 'bin.js').is_file())
+
+    def test_successful_decision_harvests_the_seed(self):
+        backend = self.backend('reply')
+        backend.seed_dir = self.seed_dir()
+        calls = []
+        backend._harvest_seed = lambda: calls.append(backend.runtime)
+        self.decide(backend)
+        self.assertEqual(len(calls), 1)
+        self.assertIsNotNone(calls[0])
 
 
 if __name__ == '__main__':

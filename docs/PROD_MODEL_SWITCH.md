@@ -124,6 +124,7 @@ sudo systemctl restart meeting-advisor@llm-gateway
 | `process_start` 阶段即 `backend_unavailable` | auth.json 缺失/不可读/格式错（即便用 env key 也会读） | 修复或指定 `OPENCODE_AUTH` |
 | `output_invalid` 持续出现 | 模型不按 schema 输出 JSON、误用工具、或调用了未授权工具 | 换模型；对比 `opencode.stderr` 尾部 |
 | `execution_timeout` | 模型过慢，超出 advisor 的 `model_timeout_seconds`（220s） | 换更快的 model/档位 |
+| `decision_wait` 阶段 `backend_unavailable`、简单问答正常但涉及 nsdp/jira（调工具）的问题失败、按时间段成簇 | 决策内 OpenCode 联网拉取外部产物（模型目录 / GitHub ripgrep / npm 插件依赖）碰上出口抖动 | 确认种子目录存在（默认 `data/prod/gateway/opencode-seed/`，由网关自动收割维护）；升级 OpenCode 后等首个成功决策重建种子；仍失败则查代理到 `models.opencode.ai`/`github.com`/`registry.npmjs.org` 的连通性 |
 | TUI 里能选但 gateway 报 provider 不存在 | 只改了 `~/.config/opencode` | 按 §3.3 提供 provider JSON |
 
 ## 7. 安全与文件位置
@@ -131,3 +132,4 @@ sudo systemctl restart meeting-advisor@llm-gateway
 - `scripts/prod.env`、provider JSON、auth.json 均不入 Git（前者本就被忽略/部署时 `chmod 600`）；provider JSON 建议置于仓库外，避免误提交。
 - 不要把 API key 写进 provider JSON 的 `options.apiKey` 字面量；用 `{env:VAR}` + `prod.env`。
 - 一个 provider 定义文件可同时保留多个 provider，切换时只改 `OPENCODE_MODEL`；但其中必须包含当前选中的 provider。
+- `data/prod/gateway/opencode-seed/`（及 `opencode-seed.locks/`）由网关写入与维护：内容为 OpenCode 决策所需的公开外部产物（模型目录 JSON、ripgrep 二进制、`@opencode-ai/plugin` 依赖树），不含任何凭据；目录权限 0700。

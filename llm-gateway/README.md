@@ -25,6 +25,14 @@ python3 -m venv .venv
 
 每场会议异步执行一次 `noam nsdp info` 并保存独立版本目录；推理任务固定提交时已就绪的目录，预热期间不等待、不自动补判。目录保存在任务数据库旁的 `<数据库文件名>.catalog.sqlite3`，默认按最后访问时间保留 24 小时。
 
+### OpenCode 外部产物种子（决策路径去网络化）
+
+每个决策使用全新的 XDG 隔离目录，OpenCode 因此会在决策进行中联网拉取三类外部产物：模型目录（models.opencode.ai，约 6.5MB）、ripgrep 二进制（GitHub release，skill/工具加载触发）、插件依赖树（npm registry，约 63MB `node_modules`）。公司出口抖动时这些请求会停滞并把整个决策冻结成 `backend_unavailable`（2026-12-01 事故根因）。网关为此维护一个种子目录（默认 `<数据库>/../opencode-seed/`，可用 `--opencode-seed-dir` 覆盖）：
+
+- 每次决策启动前把 `models.json`、`rg`、`package.json`、`package-lock.json`、`node_modules` 复制进全新 runtime（`models.json` 以当前 mtime 落盘，OpenCode 视为 5 分钟内新鲜、连后台刷新都跳过）；
+- 首个成功决策自动把该 runtime 里实际拉取到的产物**收割**为种子（文件锁 + 临时目录 + 原子改名），OpenCode 升级导致插件清单漂移时自动重建；
+- 收割与复制均为尽力而为：任一产物缺失只回退为原有的联网行为。无需人工预热，部署后第一个成功决策即完成自举。
+
 启动输出一行 JSON（监听地址、数据库、恢复的任务数、pid）。Ctrl-C 干净停机：先停 HTTP，再停 worker，中断任务标记为 `failed(backend_unavailable)`，客户端按契约复用原 `request_id` 重试。
 
 接口（详见契约）：
