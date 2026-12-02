@@ -1,7 +1,7 @@
 """Compact Qt views for login, settings, and the single-session monitor."""
 import io
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (QCheckBox, QDialog, QHBoxLayout, QLabel,
                                QLineEdit, QPushButton, QVBoxLayout, QWidget)
@@ -126,7 +126,7 @@ class StatusOrb(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setFixedSize(140, 140)
+        self.setFixedSize(112, 112)
         self.color = '#b7c0ca'
         self.show_mic = False
         self.mic_state = 'unknown'
@@ -140,25 +140,40 @@ class StatusOrb(QWidget):
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        size = min(self.width(), self.height())
+        ox = (self.width() - size) / 2
+        oy = (self.height() - size) / 2
+        margin = size * 0.035
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor(self.color))
-        painter.drawEllipse(14, 8, 106, 106)
+        painter.drawEllipse(QRectF(ox + margin, oy + margin,
+                                   size - 2 * margin, size - 2 * margin))
         if self.show_mic:
+            scale = size / 140.0
+
+            def x(value):
+                return ox + value * scale
+
+            def y(value):
+                return oy + value * scale
+
             painter.setBrush(QColor('white'))
             painter.setPen(QPen(QColor('#dbe3e9'), 1))
-            painter.drawEllipse(91, 91, 38, 38)
+            painter.drawEllipse(QRectF(x(91), y(91), 38 * scale, 38 * scale))
             ink = QColor('#263242' if self.mic_state in ('open', 'muted') else '#9ca6b2')
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(ink)
-            painter.drawRoundedRect(106, 99, 8, 16, 4, 4)
+            painter.drawRoundedRect(QRectF(x(106), y(99), 8 * scale, 16 * scale),
+                                    4 * scale, 4 * scale)
             painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.setPen(QPen(ink, 2))
-            painter.drawArc(102, 103, 16, 19, 180 * 16, 180 * 16)
-            painter.drawLine(110, 119, 110, 124)
-            painter.drawLine(105, 124, 115, 124)
+            painter.setPen(QPen(ink, max(1.0, 2 * scale)))
+            painter.drawArc(QRectF(x(102), y(103), 16 * scale, 19 * scale),
+                            180 * 16, 180 * 16)
+            painter.drawLine(int(x(110)), int(y(119)), int(x(110)), int(y(124)))
+            painter.drawLine(int(x(105)), int(y(124)), int(x(115)), int(y(124)))
             if self.mic_state == 'muted':
-                painter.setPen(QPen(QColor('#d8645e'), 3))
-                painter.drawLine(99, 125, 122, 96)
+                painter.setPen(QPen(QColor('#d8645e'), max(1.5, 3 * scale)))
+                painter.drawLine(int(x(99)), int(y(125)), int(x(122)), int(y(96)))
         painter.end()
 
 
@@ -178,30 +193,19 @@ class DashboardPage(QWidget):
         self.mic_state = 'unknown'
         self.setStyleSheet(BASE_STYLE)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(22, 14, 22, 18)
+        layout.setContentsMargins(4, 4, 4, 4)
         layout.addStretch(1)
-        self.meeting_label = QLabel('')
-        self.meeting_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.meeting_label.setStyleSheet('color: #8b96a5;')
-        layout.addWidget(self.meeting_label)
-        orb_row = QHBoxLayout()
-        orb_row.addStretch(1)
         self.orb = StatusOrb()
-        orb_row.addWidget(self.orb)
-        orb_row.addStretch(1)
-        layout.addLayout(orb_row)
-        self.status_label = QLabel('等待飞书会话')
-        self.status_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.status_label.setWordWrap(True)
-        self.status_label.setStyleSheet('font-size: 20px;')
-        layout.addWidget(self.status_label)
+        layout.addWidget(self.orb, 0, Qt.AlignmentFlag.AlignHCenter)
         layout.addStretch(1)
-        bottom = QHBoxLayout()
-        bottom.addStretch(1)
-        self.connect_button = QPushButton('连接')
+        # Text and manual connect controls live in the tray now; keep them as
+        # hidden state holders so status copy stays available for tooltips/tests.
+        self.meeting_label = QLabel('', self)
+        self.status_label = QLabel('等待飞书会话', self)
+        self.connect_button = QPushButton('连接', self)
         self.connect_button.clicked.connect(self._toggle_connection)
-        bottom.addWidget(self.connect_button)
-        layout.addLayout(bottom)
+        for widget in (self.meeting_label, self.status_label, self.connect_button):
+            widget.hide()
         self._render()
 
     def set_auto_connect(self, enabled):
@@ -290,9 +294,9 @@ class DashboardPage(QWidget):
         self.orb.set_state(color, show_mic=bool(session and self.capturing),
                            mic_state=self.mic_state)
         self.status_label.setText(label)
+        self.orb.setToolTip(label)
         can_connect = bool(session and session.get('phase') == 'running' and
                            session.get('recorder_command_args'))
-        self.connect_button.setVisible(not self.auto_connect)
         self.connect_button.setText('断开' if self.capturing else '连接')
         self.connect_button.setEnabled(self.capturing or can_connect)
         self.visual_state_changed.emit({

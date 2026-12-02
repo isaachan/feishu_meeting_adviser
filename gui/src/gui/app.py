@@ -26,6 +26,8 @@ LOGIN_POLL_INTERVAL_MS = 2500
 SESSION_POLL_INTERVAL_MS = 10_000
 SESSION_POLL_CAPTURING_MS = 5_000
 CAPTURE_STATS_INTERVAL_MS = 1_000
+LOGIN_WINDOW_SIZE = (380, 340)
+MONITOR_WINDOW_SIZE = (120, 120)
 
 
 def _qt_app():
@@ -479,9 +481,21 @@ class MainWindow(QMainWindow):
             self._open_settings()
             return
         self.settings_dialog.hide()
-        pages = {'login': self.login_page,
-                 'listing': self.dashboard_page, 'capturing': self.dashboard_page}
-        self.stack.setCurrentWidget(pages[state])
+        if state == 'login':
+            if self.stack.indexOf(self.login_page) < 0:
+                self.stack.addWidget(self.login_page)
+            self.stack.setCurrentWidget(self.login_page)
+            self.setMinimumSize(0, 0)
+            self.resize(*LOGIN_WINDOW_SIZE)
+        else:
+            self.stack.setCurrentWidget(self.dashboard_page)
+            # The login page's QR keeps the stack wide; detach it while the
+            # compact monitor is showing so the window can wrap the orb.
+            if self.stack.indexOf(self.login_page) >= 0:
+                self.stack.removeWidget(self.login_page)
+            self.setMinimumSize(0, 0)
+            self.stack.updateGeometry()
+            self.resize(*MONITOR_WINDOW_SIZE)
         if state == 'login':
             self._login_timer.start()
             if self.controller.job is not None:
@@ -551,7 +565,7 @@ def run(argv=None):
     app.setWindowIcon(brand_icon())
     controller = Controller(config_mod.default_store())
     window = MainWindow(controller)
-    window.resize(380, 340)
+    window.resize(*LOGIN_WINDOW_SIZE)
     window.show()
     controller.do_boot()
     return app.exec()

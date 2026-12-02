@@ -207,7 +207,19 @@ class AppSmokeTests(unittest.TestCase):
         self.window.settings_page._emit_saved()
         self.assertEqual(self.controller.state, 'capturing')
         self.assertFalse(config_mod.load_state(self.store)['auto_connect'])
-        self.assertFalse(self.window.dashboard_page.connect_button.isHidden())
+        self.assertTrue(self.window.dashboard_page.connect_button.isHidden())
+
+    def test_monitor_window_wraps_the_orb(self):
+        self.window.show()
+        self.controller.do_boot()
+        self.assertGreaterEqual(self.window.width(), 300)
+        self.login_with_stored_token()
+        self.controller.do_poll_sessions()
+        self.assertLessEqual(self.window.width(), 140)
+        self.assertLessEqual(self.window.height(), 140)
+        page = self.window.dashboard_page
+        self.assertTrue(page.status_label.isHidden())
+        self.assertTrue(page.connect_button.isHidden())
 
     def test_close_hides_while_connected(self):
         self.login_with_stored_token()
@@ -248,7 +260,7 @@ class AppSmokeTests(unittest.TestCase):
             orb.set_state('#38a976', show_mic=True, mic_state=state)
             self.app.processEvents()
             image = orb.grab().toImage()
-            return sum(1 for y in range(91, 130) for x in range(91, 130)
+            return sum(1 for y in range(image.height()) for x in range(image.width())
                        if (pixel := image.pixelColor(x, y)).red() > 170 and
                        pixel.red() > pixel.green() * 1.4 and
                        pixel.red() > pixel.blue() * 1.4)
