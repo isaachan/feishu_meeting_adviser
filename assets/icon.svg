@@ -15,18 +15,20 @@
     </linearGradient>
   </defs>
 
-  <!-- Transparent corners let macOS draw its selection outline around the tile. -->
-  <rect x="24" y="24" width="976" height="976" rx="210" fill="url(#tile)"/>
-  <rect x="24" y="24" width="976" height="976" rx="210" fill="url(#shine)"/>
+  <!-- Inset the artwork so the macOS app switcher's selection rim stays visible. -->
+  <g transform="translate(51.2 51.2) scale(0.9)">
+    <rect x="24" y="24" width="976" height="976" rx="210" fill="url(#tile)"/>
+    <rect x="24" y="24" width="976" height="976" rx="210" fill="url(#shine)"/>
 
-  <!-- Conversation and live meeting notes. -->
-  <path d="M 313 661 L 313 775 Q 313 792 327 784 L 470 674 Z" fill="#FFFFFF"/>
-  <rect x="181" y="257" width="646" height="426" rx="104" fill="#FFFFFF"/>
-  <rect x="267" y="351" width="446" height="46" rx="23" fill="url(#caption)"/>
-  <rect x="267" y="443" width="365" height="46" rx="23" fill="url(#caption)" opacity="0.76"/>
-  <rect x="267" y="535" width="270" height="46" rx="23" fill="url(#caption)" opacity="0.52"/>
+    <!-- Conversation and live meeting notes. -->
+    <path d="M 313 661 L 313 775 Q 313 792 327 784 L 470 674 Z" fill="#FFFFFF"/>
+    <rect x="181" y="257" width="646" height="426" rx="104" fill="#FFFFFF"/>
+    <rect x="267" y="351" width="446" height="46" rx="23" fill="url(#caption)"/>
+    <rect x="267" y="443" width="365" height="46" rx="23" fill="url(#caption)" opacity="0.76"/>
+    <rect x="267" y="535" width="270" height="46" rx="23" fill="url(#caption)" opacity="0.52"/>
 
-  <!-- Assistant sparkles, clear even at Dock size. -->
-  <path d="M 811 136 Q 826 194 884 209 Q 826 224 811 282 Q 796 224 738 209 Q 796 194 811 136 Z" fill="#A9E6FF"/>
-  <path d="M 899 278 Q 908 316 946 325 Q 908 334 899 372 Q 890 334 852 325 Q 890 316 899 278 Z" fill="#FFFFFF"/>
+    <!-- Assistant sparkles, clear even at Dock size. -->
+    <path d="M 811 136 Q 826 194 884 209 Q 826 224 811 282 Q 796 224 738 209 Q 796 194 811 136 Z" fill="#A9E6FF"/>
+    <path d="M 899 278 Q 908 316 946 325 Q 908 334 899 372 Q 890 334 852 325 Q 890 316 899 278 Z" fill="#FFFFFF"/>
+  </g>
 </svg>
