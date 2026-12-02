@@ -17,7 +17,7 @@ from . import platforms
 from .api import ApiError, GuiApiClient, NetworkError
 from .login import LoginFlow
 from .sessions import normalize_sessions
-from .ui.pages import DashboardPage, LoginPage, SettingsPage
+from .ui.pages import DashboardPage, LoginPage, SettingsDialog
 from .ui.tray import IDLE_COLOR, TrayIcon, brand_icon
 
 LOG = logging.getLogger(__name__)
@@ -299,10 +299,11 @@ class MainWindow(QMainWindow):
         self._app = _qt_app()
         self.stack = QStackedWidget()
         self.setCentralWidget(self.stack)
-        self.settings_page = SettingsPage()
+        self.settings_dialog = SettingsDialog(self)
+        self.settings_page = self.settings_dialog.page
         self.login_page = LoginPage()
         self.dashboard_page = DashboardPage()
-        for page in (self.settings_page, self.login_page, self.dashboard_page):
+        for page in (self.login_page, self.dashboard_page):
             self.stack.addWidget(page)
         self.settings_page.url_edit.setText(controller.server_url)
         self.settings_page.auto_checkbox.setChecked(
@@ -363,6 +364,7 @@ class MainWindow(QMainWindow):
                 self.hide()
                 self._after_hide()
         else:
+            self.settings_dialog.close()
             if self._app is not None:
                 self._app.removeEventFilter(self)
             event.accept()
@@ -421,7 +423,6 @@ class MainWindow(QMainWindow):
             self._start_capture(session)
 
     def _tray_settings(self):
-        self._show_from_tray()
         self.controller.do_edit_server()
 
     def _tray_quit(self):
@@ -472,17 +473,15 @@ class MainWindow(QMainWindow):
             self.settings_page.show_error(str(exc))
 
     def _on_page_changed(self, state):
-        pages = {'settings': self.settings_page, 'login': self.login_page,
+        if state == 'settings':
+            # Settings is an independent window over the current page; keep the
+            # underlying timers running so closing it resumes seamlessly.
+            self._open_settings()
+            return
+        self.settings_dialog.hide()
+        pages = {'login': self.login_page,
                  'listing': self.dashboard_page, 'capturing': self.dashboard_page}
         self.stack.setCurrentWidget(pages[state])
-        if state == 'settings':
-            self.settings_page.url_edit.setText(self.controller.server_url)
-            self.settings_page.auto_checkbox.setChecked(
-                config_mod.load_state(self.controller.store)['auto_connect'])
-            self.settings_page.url_edit.setEnabled(not self.controller.capturing)
-            self.settings_page.logout_button.setEnabled(
-                self.controller.token is not None and not self.controller.capturing)
-            self.settings_page.show_error('')
         if state == 'login':
             self._login_timer.start()
             if self.controller.job is not None:
@@ -501,14 +500,22 @@ class MainWindow(QMainWindow):
             self._session_timer.setInterval(SESSION_POLL_CAPTURING_MS)
             self._session_timer.start()
             self._stats_timer.start()
-        elif state == 'settings' and self.controller.capturing:
-            self._session_timer.setInterval(SESSION_POLL_CAPTURING_MS)
-            self._session_timer.start()
-            self._stats_timer.start()
         else:
             self._session_timer.stop()
             if self.controller.job is None:
                 self._stats_timer.stop()
+
+    def _open_settings(self):
+        self.settings_page.url_edit.setText(self.controller.server_url)
+        self.settings_page.auto_checkbox.setChecked(
+            config_mod.load_state(self.controller.store)['auto_connect'])
+        self.settings_page.url_edit.setEnabled(not self.controller.capturing)
+        self.settings_page.logout_button.setEnabled(
+            self.controller.token is not None and not self.controller.capturing)
+        self.settings_page.show_error('')
+        self.settings_dialog.show()
+        self.settings_dialog.raise_()
+        self.settings_dialog.activateWindow()
 
     def _tick_login(self):
         self.controller.run_async(self.controller.do_login_tick)

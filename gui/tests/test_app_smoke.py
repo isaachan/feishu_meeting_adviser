@@ -21,8 +21,7 @@ from gui.api import ApiError, NetworkError
 
 if PYSIDE_READY:
     from gui.app import Controller, MainWindow
-    from gui.ui.pages import (DashboardPage, LoginPage, SettingsPage,
-                                    StatusOrb, qr_pixmap)
+    from gui.ui.pages import DashboardPage, LoginPage, StatusOrb, qr_pixmap
 
 
 @unittest.skipUnless(PYSIDE_READY, 'PySide6/segno not installed')
@@ -43,6 +42,7 @@ class AppSmokeTests(unittest.TestCase):
         self.window = MainWindow(self.controller)
         # Tests drive synchronous core methods; no background HTTP workers.
         self.controller.run_async = lambda work: None
+        self.addCleanup(self.window.settings_dialog.close)
         self.addCleanup(self.window.close)
         self.addCleanup(self.window._login_timer.stop)
         self.addCleanup(self.window._session_timer.stop)
@@ -61,7 +61,8 @@ class AppSmokeTests(unittest.TestCase):
         self.assertIsInstance(self.window.stack.currentWidget(), LoginPage)
         self.assertFalse(self.window.login_page.qr_label.pixmap().isNull())
         self.window.tray.settings_action.trigger()
-        self.assertIsInstance(self.window.stack.currentWidget(), SettingsPage)
+        self.assertTrue(self.window.settings_dialog.isVisible())
+        self.assertIsInstance(self.window.stack.currentWidget(), LoginPage)
         self.assertFalse(self.window.settings_page.auto_checkbox.isChecked())
         self.assertEqual(self.controller.server_url, config_mod.DEFAULT_SERVER_URL)
 

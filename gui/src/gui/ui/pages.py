@@ -3,8 +3,8 @@ import io
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPen, QPixmap
-from PySide6.QtWidgets import (QCheckBox, QHBoxLayout, QLabel, QLineEdit,
-                               QPushButton, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QCheckBox, QDialog, QHBoxLayout, QLabel,
+                               QLineEdit, QPushButton, QVBoxLayout, QWidget)
 
 BASE_STYLE = '''
     QWidget { background: #f7f8fa; color: #263242; font-size: 14px; }
@@ -66,6 +66,21 @@ class SettingsPage(QWidget):
 
     def show_error(self, message):
         self.error_label.setText(message)
+
+
+class SettingsDialog(QDialog):
+    """Standalone settings window opened from the tray menu."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle('设置')
+        self.setModal(False)
+        self.setStyleSheet(BASE_STYLE)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.page = SettingsPage()
+        layout.addWidget(self.page)
+        self.resize(360, 260)
 
 
 class LoginPage(QWidget):
