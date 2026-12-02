@@ -2,7 +2,6 @@
 from pathlib import Path
 import json
 import stat
-import sys
 import tempfile
 import threading
 import time
@@ -10,6 +9,7 @@ import unittest
 
 from llm_gateway.backends.base import BackendError
 from llm_gateway.backends.opencode import OpenCodeBackend
+from llm_gateway.backends import opencode_seed
 
 PEER = Path(__file__).parent / 'helpers' / 'fake_opencode_server.py'
 
@@ -23,11 +23,12 @@ class OpenCodeBackendTests(unittest.TestCase):
         self.auth.write_text('{"zai-coding-plan": {"type": "api", "key": "synthetic-key"}}')
         self.auth.chmod(0o600)
 
-    def backend(self, mode, capture='capture', prompt_dir=None):
+    def backend(self, mode, capture='capture', prompt_dir=None, seed_dir=None,
+                nsdp_cache_db=None):
         return OpenCodeBackend(
             executable='opencode', model='zai-coding-plan/glm-5.3',
             auth_path=self.auth, runtime_base=self.root / 'runtime',
-            prompt_dir=prompt_dir,
+            prompt_dir=prompt_dir, seed_dir=seed_dir, nsdp_cache_db=nsdp_cache_db,
             command=[__import__('sys').executable, str(PEER), mode, str(self.root / capture)])
 
     def decide(self, backend, deadline=8):
@@ -77,8 +78,7 @@ class OpenCodeBackendTests(unittest.TestCase):
         self.assertNotIn('CUSTOM AGENT PROMPT', prompt)
 
     def test_nsdp_mcp_receives_trusted_cache_path(self):
-        backend = self.backend('reply')
-        backend.nsdp_cache_db = self.root / 'catalog.sqlite3'
+        backend = self.backend('reply', nsdp_cache_db=self.root / 'catalog.sqlite3')
         backend.runtime = self.root / 'runtime' / 'run-test'
         backend.runtime.mkdir(parents=True)
         backend.password = 'synthetic-password'
@@ -275,8 +275,7 @@ class OpenCodeBackendTests(unittest.TestCase):
         return seed
 
     def seeded_backend(self) -> OpenCodeBackend:
-        backend = self.backend('reply')
-        backend.seed_dir = self.seed_dir()
+        backend = self.backend('reply', seed_dir=self.seed_dir())
         backend.runtime = self.root / 'runtime' / 'run-seed'
         backend.password = 'synthetic-password'
         backend.owner_open_id = 'ou_A'
@@ -311,13 +310,12 @@ class OpenCodeBackendTests(unittest.TestCase):
         (seed / 'models.json').symlink_to(outside)
         (seed / 'rg').write_text('0123456789')
         backend = self.seeded_backend()
-        module = sys.modules[OpenCodeBackend.__module__]
-        previous = module.SEED_RG_MAX_BYTES
-        module.SEED_RG_MAX_BYTES = 4
+        previous = opencode_seed.SEED_RG_MAX_BYTES
+        opencode_seed.SEED_RG_MAX_BYTES = 4
         try:
             backend._seed_runtime()
         finally:
-            module.SEED_RG_MAX_BYTES = previous
+            opencode_seed.SEED_RG_MAX_BYTES = previous
         cache = backend.runtime / 'cache' / 'opencode'
         self.assertFalse((cache / 'models.json').exists())
         self.assertFalse((cache / 'bin' / 'rg').exists())
@@ -385,8 +383,7 @@ class OpenCodeBackendTests(unittest.TestCase):
         self.assertTrue((config / 'node_modules' / 'pkg' / 'bin.js').is_file())
 
     def test_successful_decision_harvests_the_seed(self):
-        backend = self.backend('reply')
-        backend.seed_dir = self.seed_dir()
+        backend = self.backend('reply', seed_dir=self.seed_dir())
         calls = []
         backend._harvest_seed = lambda: calls.append(backend.runtime)
         self.decide(backend)
