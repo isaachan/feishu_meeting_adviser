@@ -12,6 +12,7 @@ import secrets
 import sqlite3
 import threading
 import time
+from types import EllipsisType
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from .errors import StateError, StorageError
@@ -524,7 +525,8 @@ class SessionStore:
         """Admin face: every subscription row, newest request_no first."""
         return self.subscriptions.all(limit)
 
-    def set_phase(self, session_id, phase, *, now=None, drain_deadline_at=...,
+    def set_phase(self, session_id, phase, *, now=None,
+                  drain_deadline_at: float | None | EllipsisType = ...,
                   reason='manual'):
         if phase not in SESSION_PHASES:
             raise StorageError('invalid session phase')

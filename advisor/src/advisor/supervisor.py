@@ -11,15 +11,26 @@ import json
 import os
 import threading
 import time
+from dataclasses import dataclass
 
 from .errors import ModelError, StorageError
 from .jsonlog import bind_log_context
 from .model_jobs import ModelJobExecutor
-from .model_backend import load_role
+from .model_backend import ModelBackend, load_role
 from .settings import AdviserSettings
 from .store import SessionStore
 
 LOG = logging.getLogger(__name__)
+
+
+@dataclass
+class _LoopState:
+    session_id: str
+    role_version: str
+    backend: ModelBackend
+    executor: ModelJobExecutor
+    backoff_until: float = 0.0
+    next_observation_at: float = 0.0
 
 
 class SessionSupervisor:
@@ -63,7 +74,7 @@ class SessionSupervisor:
         with self._guard:
             if session_id in self._threads:
                 return
-            thread = threading.Thread(target=self._loop, args=(session_id,),
+            thread = threading.Thread(target=self._run_session, args=(session_id,),
                                       name=f'supervise-{session_id[:10]}', daemon=True)
             self._threads[session_id] = thread
             self._started_at[session_id] = self.monotonic()
@@ -81,6 +92,15 @@ class SessionSupervisor:
             return sorted(self._threads)
 
     # -- loop --------------------------------------------------------------
+
+    def _run_session(self, session_id):
+        try:
+            self._loop(session_id)
+        finally:
+            with self._guard:
+                if self._threads.get(session_id) is threading.current_thread():
+                    del self._threads[session_id]
+                    self._started_at.pop(session_id, None)
 
     def _loop(self, session_id):
         bind_log_context(session_id=session_id)
@@ -103,8 +123,7 @@ class SessionSupervisor:
             finally:
                 self.store.release_lease(session_id, self._lease_owner)
             raise
-        backoff_until = 0.0
-        next_observation_at = 0.0
+        state = _LoopState(session_id, role_version, backend, executor)
         try:
             while not self._stop.is_set():
                 if not self.store.acquire_lease(session_id, self._lease_owner,
@@ -112,91 +131,101 @@ class SessionSupervisor:
                     LOG.warning('lease lost for %s', session_id)
                     return
                 try:
-                    try:
-                        session = self.store.require_session(session_id)
-                    except StorageError:
+                    if self._tick(state):
                         return
-                    phase = session['phase']
-                    if phase == 'ended':
-                        return
-                    now = self.clock()
-                    self.store.expire_subscription_requests(session_id, now=now)
-                    if (self.meeting_observer is not None
-                            and phase in ('running', 'paused')
-                            and now >= next_observation_at):
-                        next_observation_at = now + self.settings.observe_poll_s
-                        try:
-                            self.meeting_observer.observe(session)
-                        except Exception:
-                            LOG.exception('meeting observation failed: session=%s', session_id)
-                        session = self.store.require_session(session_id)
-                        phase = session['phase']
-                        now = self.clock()
-                    if phase == 'paused' and executor.running:
-                        backend.cancel()  # gateway POST /cancel; local job already abandoned
-                    result = executor.take_finished()
-                    if result is not None:
-                        self._apply_result(result, now, executor.diagnostic_metadata())
-                        backend.reset_cancel()  # reuse backend after owner returns
-                        backoff_until = now + self.settings.poll_interval * 5
-                    if phase == 'draining':
-                        self.close_ingest(session_id)
-                        self._reap_disconnected_sources(session_id)
-                        stuck = self.store.expire_stuck_sending(session_id, now=now)
-                        if stuck:
-                            LOG.info('session %s stuck sending -> uncertain: %s',
-                                     session_id, stuck)
-                        expired = self.store.discard_expired_replies(
-                            session_id, self.settings, now=now)
-                        if expired:
-                            LOG.info('session %s expired replies cancelled: %s',
-                                     session_id, expired)
-                        deadline = session['drain_deadline_at']
-                        if deadline is None:
-                            deadline = self.store.ensure_drain_deadline(
-                                session_id, now=now,
-                                duration_s=self.settings.drain_deadline_s)
-                        if now >= deadline:
-                            # S6: bounded finish even with bot/gateway/STT down
-                            diagnostic = self.store.force_end(session_id, now=now)
-                            LOG.warning('session %s drain deadline forced ended: %s',
-                                        session_id, diagnostic)
-                            return
-                        if not executor.running and self.store.drain_ready(session_id):
-                            self.store.set_phase(session_id, 'ended', now=now, reason='drained')
-                            LOG.info('session %s drained to ended', session_id)
-                            return
-                    else:
-                        if phase == 'paused':
-                            # owner is away: refuse live capture (idempotent sweep)
-                            self.close_ingest(session_id, paused=True)
-                        if self._idle_expired(session_id, session):
-                            self.store.set_phase(
-                                session_id, 'draining', now=now,
-                                drain_deadline_at=now + self.settings.drain_deadline_s, reason='idle_timeout')
-                            LOG.info('session %s idle -> draining (phase=%s)', session_id, phase)
-                        elif phase == 'paused':
-                            pass  # 不发起新任务；恢复由观测输入驱动（STATE_MACHINES §4）
-                        else:
-                            expired = self.store.discard_expired_replies(
-                                session_id, self.settings, now=now)
-                            if expired:
-                                LOG.info('session %s expired replies cancelled: %s',
-                                         session_id, expired)
-                            if not executor.running and now >= backoff_until:
-                                self._launch(executor, session_id, role_version, now)
-                    self._stop.wait(self.settings.poll_interval)
                 except (ModelError, StorageError) as exc:
-                    # one bad result must never take the whole session's supervisor down
+                    # One bad result must never take down the session supervisor.
                     LOG.warning('supervisor iteration failed: session=%s error=%s',
                                 session_id, exc)
-                    self._stop.wait(self.settings.poll_interval)
                 except Exception:
                     LOG.exception('supervisor iteration crashed: session=%s', session_id)
-                    self._stop.wait(self.settings.poll_interval)
+                self._stop.wait(self.settings.poll_interval)
         finally:
-            executor.close(timeout=2)
-            self.store.release_lease(session_id, self._lease_owner)
+            try:
+                executor.close(timeout=2)
+            finally:
+                self.store.release_lease(session_id, self._lease_owner)
+
+    def _tick(self, state: _LoopState) -> bool:
+        session_id = state.session_id
+        try:
+            session = self.store.require_session(session_id)
+        except StorageError:
+            return True
+        if session['phase'] == 'ended':
+            return True
+        now = self.clock()
+        self.store.expire_subscription_requests(session_id, now=now)
+        session, now = self._observe(state, session, now)
+        if session['phase'] == 'paused' and state.executor.running:
+            state.backend.cancel()  # gateway POST /cancel; local job already abandoned
+        result = state.executor.take_finished()
+        if result is not None:
+            self._apply_result(result, now, state.executor.diagnostic_metadata())
+            state.backend.reset_cancel()  # reuse backend after owner returns
+            state.backoff_until = now + self.settings.poll_interval * 5
+        if session['phase'] == 'draining':
+            return self._drain(state, session, now)
+        self._active_tick(state, session, now)
+        return False
+
+    def _observe(self, state: _LoopState, session: dict, now: float):
+        if (self.meeting_observer is None or session['phase'] not in ('running', 'paused')
+                or now < state.next_observation_at):
+            return session, now
+        state.next_observation_at = now + self.settings.observe_poll_s
+        try:
+            self.meeting_observer.observe(session)
+        except Exception:
+            LOG.exception('meeting observation failed: session=%s', state.session_id)
+        return self.store.require_session(state.session_id), self.clock()
+
+    def _drain(self, state: _LoopState, session: dict, now: float) -> bool:
+        session_id = state.session_id
+        self.close_ingest(session_id)
+        self._reap_disconnected_sources(session_id)
+        stuck = self.store.expire_stuck_sending(session_id, now=now)
+        if stuck:
+            LOG.info('session %s stuck sending -> uncertain: %s', session_id, stuck)
+        expired = self.store.discard_expired_replies(session_id, self.settings, now=now)
+        if expired:
+            LOG.info('session %s expired replies cancelled: %s', session_id, expired)
+        deadline = session['drain_deadline_at']
+        if deadline is None:
+            deadline = self.store.ensure_drain_deadline(
+                session_id, now=now, duration_s=self.settings.drain_deadline_s)
+        if now >= deadline:
+            # S6: bounded finish even with bot/gateway/STT down.
+            diagnostic = self.store.force_end(session_id, now=now)
+            LOG.warning('session %s drain deadline forced ended: %s',
+                        session_id, diagnostic)
+            return True
+        if not state.executor.running and self.store.drain_ready(session_id):
+            self.store.set_phase(session_id, 'ended', now=now, reason='drained')
+            LOG.info('session %s drained to ended', session_id)
+            return True
+        return False
+
+    def _active_tick(self, state: _LoopState, session: dict, now: float) -> None:
+        session_id = state.session_id
+        phase = session['phase']
+        if phase == 'paused':
+            # Owner is away: refuse live capture (idempotent sweep).
+            self.close_ingest(session_id, paused=True)
+        if self._idle_expired(session_id, session):
+            self.store.set_phase(
+                session_id, 'draining', now=now,
+                drain_deadline_at=now + self.settings.drain_deadline_s,
+                reason='idle_timeout')
+            LOG.info('session %s idle -> draining (phase=%s)', session_id, phase)
+            return
+        if phase == 'paused':
+            return  # no new job until observation resumes the session
+        expired = self.store.discard_expired_replies(session_id, self.settings, now=now)
+        if expired:
+            LOG.info('session %s expired replies cancelled: %s', session_id, expired)
+        if not state.executor.running and now >= state.backoff_until:
+            self._launch(state.executor, session_id, state.role_version, now)
 
     def _launch(self, executor, session_id, role_version, now):
         job = self.store.prepare_job(session_id, self.settings, role_version, now=now)

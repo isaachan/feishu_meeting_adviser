@@ -182,6 +182,7 @@ class AutoConsumeTests(SupervisorBase):
         self.assertTrue(self.wait_until(
             lambda: self.store.require_session(session['session_id'])['phase'] == 'ended',
             timeout=5))
+        self.assertTrue(self.wait_until(lambda: not self.supervisor.active_sessions()))
         self.supervisor.stop()
 
 
