@@ -909,7 +909,7 @@ class OpenCodeBackend:
         except (ValueError, InvalidDecision):
             raise BackendError('output_invalid') from None
 
-    def _decide_once(self, system, input_value):
+    def _decide_once(self, system, input_value) -> dict:
         try:
             with self._stage('process_start'):
                 self._start()
