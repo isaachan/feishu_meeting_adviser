@@ -7,7 +7,7 @@ name = "auth"
 version = "0.1.4"
 description = "OAuth credential service holding per-user Feishu tokens"
 requires-python = ">=3.11"
-dependencies = []
+dependencies = ["meeting-shared"]
 
 [project.optional-dependencies]
 dev = ["coverage==7.16.2", "pyright==1.1.414", "ruff==0.17.0"]
@@ -26,6 +26,7 @@ select = ["E9", "F63", "F7", "F82"]
 
 [tool.pyright]
 include = ["src/auth"]
+extraPaths = ["../shared/src"]
 pythonVersion = "3.11"
 typeCheckingMode = "basic"
 

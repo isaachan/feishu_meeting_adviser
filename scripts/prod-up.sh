@@ -21,7 +21,7 @@ umask 077
 mkdir -p "$ROOT/data/prod/"{auth,advisor,gateway,logs} "$ROOT/.venv-prod"
 for service in "${services[@]}"; do
   [[ -x "$ROOT/.venv-prod/$service/bin/python" ]] || python3 -m venv "$ROOT/.venv-prod/$service"
-  "$ROOT/.venv-prod/$service/bin/pip" install --upgrade --force-reinstall "$ROOT/$service"
+  "$ROOT/.venv-prod/$service/bin/pip" install --upgrade --force-reinstall "$ROOT/shared" "$ROOT/$service"
 done
 user="$(id -un)"
 home="$HOME"

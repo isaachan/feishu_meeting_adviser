@@ -10,7 +10,7 @@ import threading
 from . import __version__
 from .api import GatewayApp, create_server
 from .backends.fake import FakeBackend
-from .jsonlog import setup_logging
+from meeting_shared.jsonlog import setup_logging
 from .scheduler import ExecutionScheduler
 from .service import GatewayService, Limits
 from .store import GatewayStore

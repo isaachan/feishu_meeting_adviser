@@ -3,7 +3,7 @@ import json
 import re
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from .jsonlog import bind_log_context
+from meeting_shared.jsonlog import bind_log_context
 from .scheduler import ExecutionScheduler
 from .service import GatewayService, RequestError
 

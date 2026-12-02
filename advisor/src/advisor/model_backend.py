@@ -18,7 +18,7 @@ from typing import Protocol
 from urllib import error, request
 
 from .errors import ModelError
-from .jsonlog import bind_log_context
+from meeting_shared.jsonlog import bind_log_context
 from .settings import AdviserSettings
 
 LOG = logging.getLogger(__name__)

@@ -3,7 +3,7 @@ import unittest
 from unittest import mock
 
 from advisor import model_backend, supervisor
-from advisor.jsonlog import bind_log_context, reset_log_context
+from meeting_shared.jsonlog import bind_log_context, reset_log_context
 from advisor.model_backend import RemoteModelBackend
 from advisor.settings import AdviserSettings
 

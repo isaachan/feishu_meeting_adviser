@@ -37,15 +37,22 @@ def render(body):
 
 
 class JsonLogParityTests(unittest.TestCase):
-    def test_every_service_ships_the_same_jsonlog(self):
-        sources = {name: (ROOT / name / 'src' / package / 'jsonlog.py').read_bytes()
-                   for name, package in SERVICES.items()}
-        self.assertEqual(len(set(sources.values())), 1, 'jsonlog.py copies drifted apart')
+    def test_services_share_one_kernel(self):
+        for name, package in SERVICES.items():
+            self.assertFalse((ROOT / name / 'src' / package / 'jsonlog.py').exists(),
+                             f'{name} still ships a local jsonlog.py')
+            config = tomllib.loads((ROOT / name / 'pyproject.toml').read_text())
+            dependencies = config['project'].get('dependencies', [])
+            self.assertTrue(any(dep.startswith('meeting-shared') for dep in dependencies),
+                            f'{name} does not depend on meeting-shared')
+        kernel = tomllib.loads((ROOT / 'shared' / 'pyproject.toml').read_text())
+        self.assertEqual(kernel['project']['name'], 'meeting-shared')
 
     def test_every_service_wires_setup_logging(self):
         for name, package in SERVICES.items():
             main = (ROOT / name / 'src' / package / '__main__.py').read_text()
             normalized = main.replace('"', "'")
+            self.assertIn('from meeting_shared.jsonlog import setup_logging', normalized, name)
             self.assertIn(f"setup_logging('{name}', version=__version__)", normalized, name)
             self.assertNotIn('basicConfig', main, name)
 

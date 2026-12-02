@@ -10,7 +10,7 @@ from . import __version__
 from .api import AdvisorApi, StubCalendarValidator, build_api_server
 from .auth_client import HttpAuthClient
 from .ingest import IngestServer, start_ingest_thread
-from .jsonlog import setup_logging
+from meeting_shared.jsonlog import setup_logging
 from .model_backend import RemoteModelBackend
 from .rule_backend import RuleBackend
 from .settings import AdviserSettings

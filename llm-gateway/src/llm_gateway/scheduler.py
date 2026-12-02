@@ -11,7 +11,7 @@ from pathlib import Path
 
 from .backends.base import BackendError
 from .decisions import InvalidDecision, validate
-from .jsonlog import bind_log_context, reset_log_context
+from meeting_shared.jsonlog import bind_log_context, reset_log_context
 from .prompts import load_reply_markdown_rules
 from .store import GatewayStore
 

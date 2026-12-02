@@ -14,7 +14,7 @@ import time
 from dataclasses import dataclass
 
 from .errors import ModelError, StorageError
-from .jsonlog import bind_log_context
+from meeting_shared.jsonlog import bind_log_context
 from .model_jobs import ModelJobExecutor
 from .model_backend import ModelBackend, load_role
 from .settings import AdviserSettings

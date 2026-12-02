@@ -9,7 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from . import __version__
-from .jsonlog import setup_logging
+from meeting_shared.jsonlog import setup_logging
 from .service import MAX_MESSAGE_BYTES, SttService
 
 LOG = logging.getLogger(__name__)

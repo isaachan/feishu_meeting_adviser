@@ -3,7 +3,7 @@ import io
 import json
 import logging
 
-from advisor.jsonlog import JsonFormatter
+from meeting_shared.jsonlog import JsonFormatter
 
 
 class JsonLogCapture:

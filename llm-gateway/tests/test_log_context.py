@@ -8,7 +8,7 @@ import urllib.request
 
 from llm_gateway.api import GatewayApp, create_server
 from llm_gateway.backends.fake import FakeBackend
-from llm_gateway.jsonlog import current_log_context
+from meeting_shared.jsonlog import current_log_context
 from llm_gateway.scheduler import ExecutionScheduler
 from llm_gateway.service import GatewayService
 from llm_gateway.store import GatewayStore

@@ -1,7 +1,7 @@
 """Deliveries run under their row's session, so transport warnings carry session_id."""
 import unittest
 
-from bot.jsonlog import current_log_context
+from meeting_shared.jsonlog import current_log_context
 from bot.model import Intent
 from bot.runtime import DialogueStore
 from bot.service import BotService

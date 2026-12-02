@@ -8,7 +8,7 @@ from pathlib import Path
 from . import __version__
 from .advisor_client import AdvisorAdminClient
 from .auth import AuthClient
-from .jsonlog import setup_logging
+from meeting_shared.jsonlog import setup_logging
 from .logbundle import SessionLogBundles
 from .openobserve import OpenObserveClient
 from .server import SERVICES, build_server

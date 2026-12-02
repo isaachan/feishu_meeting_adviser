@@ -19,7 +19,7 @@ from typing import Callable, Protocol
 import websockets
 
 from .errors import StorageError
-from .jsonlog import bind_log_context
+from meeting_shared.jsonlog import bind_log_context
 from .models import Caption
 from .store import SessionStore
 

@@ -6,7 +6,7 @@ import os
 
 from . import __version__
 from .advisor_client import AdvisorClient
-from .jsonlog import setup_logging
+from meeting_shared.jsonlog import setup_logging
 from .service import BotService
 from .model import DirectModel
 from .runtime import DialogueStore

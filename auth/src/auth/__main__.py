@@ -8,7 +8,7 @@ from pathlib import Path
 from . import __version__
 from .api import build_server
 from .config import FeishuAppCredentials, Config, load_credentials, load_config
-from .jsonlog import setup_logging
+from meeting_shared.jsonlog import setup_logging
 from .service import AuthService
 
 LOG = logging.getLogger(__name__)

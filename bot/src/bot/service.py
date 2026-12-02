@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 from .advisor_client import AdvisorApiError
 from .cards import action, navigation, plain, plain_text, view
 from .commands import CommandError, parse_meeting_reference
-from .jsonlog import log_context
+from meeting_shared.jsonlog import log_context
 from .model import ModelUnavailable
 from .render import DeliveryRejected, OutboundMessage, escape_md, meeting_header
 from .runtime import DialogueStore, ExpiredAction

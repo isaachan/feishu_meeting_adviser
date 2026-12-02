@@ -5,7 +5,7 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 for name in advisor llm-gateway; do
-  "$ROOT/.venv-prod/$name/bin/pip" install --quiet --upgrade --force-reinstall "$ROOT/$name"
+  "$ROOT/.venv-prod/$name/bin/pip" install --quiet --upgrade --force-reinstall "$ROOT/shared" "$ROOT/$name"
 done
 for name in llm-gateway advisor; do
   sudo systemctl restart "meeting-advisor@${name}.service"

@@ -7,7 +7,7 @@ name = "advisor"
 version = "0.1.6"
 description = "Cloud session core: ingest gateway, session domain, supervisor"
 requires-python = ">=3.11"
-dependencies = ["websockets>=17,<18"]
+dependencies = ["websockets>=17,<18", "meeting-shared"]
 
 [project.optional-dependencies]
 dev = ["coverage==7.16.2", "pyright==1.1.414", "ruff==0.17.0"]
@@ -26,6 +26,7 @@ select = ["E9", "F63", "F7", "F82"]
 
 [tool.pyright]
 include = ["src/advisor"]
+extraPaths = ["../shared/src"]
 pythonVersion = "3.11"
 typeCheckingMode = "basic"
 venvPath = ".."
