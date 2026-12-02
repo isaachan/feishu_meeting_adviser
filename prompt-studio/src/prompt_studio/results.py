@@ -194,10 +194,10 @@ def read_records(db_path: str | Path, session_id: str) -> list[dict]:
     connection = _connect(db_path)
     try:
         captions = connection.execute(
-            'SELECT body FROM context WHERE session_id=? ORDER BY generation',
-            (session_id,)).fetchall()
+            'SELECT body,generation FROM context WHERE session_id=? '
+            'ORDER BY generation', (session_id,)).fetchall()
         replies = connection.execute(
-            "SELECT content,created_ns FROM outbox WHERE session_id=? "
+            "SELECT content,created_ns,generation FROM outbox WHERE session_id=? "
             "AND kind='reply' AND channel='local' ORDER BY created_ns",
             (session_id,)).fetchall()
     finally:
@@ -208,10 +208,12 @@ def read_records(db_path: str | Path, session_id: str) -> list[dict]:
         stamp = (_epoch(body.get('end_time')) or _epoch(body.get('event_time'))
                  or _epoch(body.get('received_at')))
         records.append({'type': 'human', 'time': stamp,
+                        'generation': row['generation'],
                         'speaker': body.get('speaker_name') or body.get('speaker_id'),
                         'text': body.get('text') or ''})
     for row in replies:
         records.append({'type': 'llm', 'time': row['created_ns'] / 1e9,
+                        'generation': row['generation'],
                         'speaker': 'LLM', 'text': row['content']})
     records.sort(key=lambda record: (record['time'] is None, record['time'] or 0.0))
     return records

@@ -52,6 +52,8 @@
         padding:8px; max-height:360px; overflow:auto; }
   .record { border-top:1px solid var(--line); padding:6px 0; }
   .record:first-child { border-top:0; }
+  .gen { margin-left:6px; padding:0 6px; border:1px solid var(--line);
+         border-radius:99px; color:var(--muted); font-size:11px; }
   .who { color:var(--accent); }
   .who.llm { color:var(--good); }
   .card { border:1px solid var(--line); border-radius:4px; padding:8px;
@@ -312,10 +314,14 @@ function renderResult(result, active) {
   );
   const records = el('div', {});
   for (const record of result.records || []) {
+    const recordGen = record.generation != null
+      ? el('span', { class: 'gen', text: `g${record.generation}` })
+      : null;
     records.append(el('div', { class: 'record' },
       el('span', { class: record.type === 'llm' ? 'who llm' : 'who',
                    text: `${record.speaker || '未识别'}: ` }),
       el('span', { text: record.text }),
+      recordGen,
     ));
   }
   const jobs = el('div', {});

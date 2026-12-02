@@ -84,6 +84,7 @@ class ResultTests(unittest.TestCase):
     def test_read_records_orders_human_then_reply(self):
         records = read_records(self.db, 's-1')
         self.assertEqual([record['type'] for record in records], ['human', 'llm'])
+        self.assertEqual([record['generation'] for record in records], [1, 1])
         self.assertEqual(records[0]['speaker'], '本机')
         self.assertEqual(records[1]['text'], '回答')
 
