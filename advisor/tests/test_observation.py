@@ -119,14 +119,14 @@ class TransitionTests(ObservationBase):
         self.assertIsNotNone(job)
         self.observe(session['session_id'], presence='present')
         self.observe(session['session_id'], presence='left', observed_at=NOW + 5, now=NOW + 5)
-        states = [row['state'] for row in self.store.db.execute(
+        states = [row['state'] for row in self.store._db.execute(
             "SELECT state FROM jobs WHERE session_id=?", (session['session_id'],))]
         self.assertTrue(all(state == 'abandoned' for state in states))
         self.assertEqual(self.store.reply_statistics(session['session_id']),
                          {'pending_replies': 0, 'uncertain_replies': 0,
                           'rejected_replies': 0})
         # 迟到的模型结果不复活：job 终态为 abandoned
-        row = self.store.db.execute(
+        row = self.store._db.execute(
             "SELECT * FROM jobs WHERE session_id=?", (session['session_id'],)).fetchone()
         self.assertIsNotNone(row)
         self.assertEqual(row['state'], 'abandoned')
@@ -141,7 +141,7 @@ class TransitionTests(ObservationBase):
 
 class IdleClockTests(ObservationBase):
     def test_deadline_from_creation_without_audio(self):
-        session = self.store.db.execute(
+        session = self.store._db.execute(
             'SELECT * FROM sessions').fetchone()
         self.assertIsNone(session)  # sanity: empty
         created = self.create()

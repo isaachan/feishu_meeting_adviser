@@ -73,7 +73,7 @@ class StateMachineSpecTests(unittest.TestCase):
         self.addCleanup(self.store.close)
         self.assertEqual(self.store.expire_subscription_requests(now=self.now + 2), 1)
         self.assertIsNone(self.store.active_claim('ou_B'))
-        state = self.store.db.execute(
+        state = self.store._db.execute(
             'SELECT state,closed_by FROM subscriptions WHERE request_no=?',
             (first['request_no'],)).fetchone()
         self.assertEqual(tuple(state), ('expired', 'system'))
@@ -161,7 +161,7 @@ class StateMachineSpecTests(unittest.TestCase):
 
         a, b = threading.Thread(target=approve), threading.Thread(target=withdraw)
         a.start(); b.start(); a.join(); b.join()
-        row = self.store.db.execute(
+        row = self.store._db.execute(
             'SELECT state FROM subscriptions WHERE request_no=?',
             (first['request_no'],)).fetchone()
         self.assertEqual(row['state'], 'subscriber_cancelled')
@@ -206,7 +206,7 @@ class StateMachineSpecTests(unittest.TestCase):
                 recipients=('ou_A', 'ou_B'), now=self.now)
         result = self.store.revoke_subscription(request['request_no'], 'ou_A', now=self.now)
         self.assertEqual(result['state'], 'owner_revoked')
-        pending = [r for r in self.store.db.execute(
+        pending = [r for r in self.store._db.execute(
             "SELECT recipient_id,state FROM outbox WHERE channel='im' AND kind='reply'")]
         states = {r['recipient_id']: r['state'] for r in pending}
         self.assertEqual(states.get('ou_B'), 'cancelled')

@@ -178,15 +178,11 @@ class AdvisorApi:
     def with_idempotency(self, key, action):
         if not key or not isinstance(key, str) or len(key) > 128:
             raise ApiError(400, 'bad_message', 'missing or invalid idempotency key')
-        row = self.store.db.execute(
-            'SELECT response FROM idempotency WHERE key=?', (key,)).fetchone()
-        if row is not None:
-            return json.loads(row['response']), True
+        cached = self.store.idempotent_response(key)
+        if cached is not None:
+            return cached, True
         response = action()
-        with self.store.unit_of_work() as tx:
-            tx.connection.execute(
-                'INSERT OR IGNORE INTO idempotency(key,response,created_ns) VALUES (?,?,?)',
-                (key, json.dumps(response, ensure_ascii=False), int(self.clock() * 1e9)))
+        self.store.save_idempotent_response(key, response, now=self.clock())
         return response, False
 
     # -- POST /sessions ------------------------------------------------------
@@ -228,9 +224,7 @@ class AdvisorApi:
         # meeting; avoids the calendar round-trip on command retries. Draining
         # is excluded so it surfaces as instance_draining (one session per
         # active instance, STATE_MACHINES v2 §0).
-        active = self.store.db.execute(
-            "SELECT * FROM sessions WHERE owner_open_id=? AND meeting_no=? "
-            "AND phase IN ('running','paused')", (owner, meeting_no)).fetchone()
+        active = self.store.find_active_session(owner, meeting_no)
         if active is not None and (not meeting_ref.get('instance_key')
                 or active['meeting_instance_key'] == meeting_ref['instance_key']):
             LOG.info('session reuse: session=%s meeting=%s owner=%s',
@@ -462,19 +456,7 @@ class AdvisorApi:
         candidate = login_name.strip()
         if candidate.startswith('ou_'):
             return candidate
-        rows = self.store.db.execute(
-            'SELECT open_id FROM users WHERE user_id IS NOT NULL '
-            'AND lower(user_id)=lower(?)', (candidate,)).fetchall()
-        if len(rows) == 1:
-            return rows[0]['open_id']
-        if len(rows) > 1:  # ambiguous login names never resolve
-            return None
-        email = candidate if '@' in candidate else f'{candidate}@{self.email_domain}'
-        rows = self.store.db.execute(
-            'SELECT open_id FROM users WHERE lower(email)=lower(?)', (email,)).fetchall()
-        if len(rows) == 1:
-            return rows[0]['open_id']
-        return None
+        return self.store.find_user_by_login(candidate, self.email_domain)
 
     def _refresh_directory_logins(self):
         """Best-effort pull of auth profiles for pre-v1.7 directory rows.
@@ -765,8 +747,7 @@ class AdvisorApi:
         status = body.get('status')
         if status not in ('sending', 'sent', 'uncertain'):
             raise ApiError(400, 'bad_message', 'status must be sending|sent|uncertain')
-        row = self.store.db.execute(
-            'SELECT uuid,state,session_id FROM outbox WHERE uuid=?', (uuid,)).fetchone()
+        row = self.store.outbox_row(uuid)
         if row is None:
             raise ApiError(404, 'not_found', 'unknown outbox row')
         assert row is not None

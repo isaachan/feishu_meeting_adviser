@@ -78,20 +78,13 @@ class ControlPlane:
         return self.operation(operation_id)
 
     def operation(self, operation_id):
-        with self.store._lock:
-            row = self.store.db.execute('SELECT * FROM bot_operations WHERE operation_id=?',
-                                        (operation_id,)).fetchone()
-            if row is None:
-                raise StateError('not_found')
-            return dict(row)
+        row = self.store.bot_operation(operation_id)
+        if row is None:
+            raise StateError('not_found')
+        return row
 
     def pending_operations(self, limit=10):
-        with self.store._lock:
-            return [dict(r) for r in self.store.db.execute(
-                "SELECT * FROM bot_operations b WHERE state='pending' AND NOT EXISTS ("
-                "SELECT 1 FROM bot_operations p WHERE p.actor=b.actor AND p.state='pending' "
-                "AND p.rowid<b.rowid) ORDER BY created_at,rowid LIMIT ?",
-                (limit,))]
+        return self.store.pending_bot_operations(limit)
 
     def finish(self, operation_id, state, result, *, now):
         with self.store.unit_of_work() as tx:

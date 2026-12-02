@@ -187,7 +187,7 @@ class ObserverTests(unittest.TestCase):
         self.auth.scopes = ['calendar:calendar.event:read']
         self.tick()
         self.assertIsNone(self.store.require_session(self.sid)['vc_meeting_id'])
-        count = self.store.db.execute(
+        count = self.store._db.execute(
             'SELECT count(*) FROM bot_notifications WHERE session_id=?', (self.sid,)).fetchone()[0]
         self.assertEqual(count, 1)
 

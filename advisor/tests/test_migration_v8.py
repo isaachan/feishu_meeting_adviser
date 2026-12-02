@@ -95,13 +95,13 @@ class MigrationTests(unittest.TestCase):
 
     def test_v4_upgrades_to_v5_in_place(self):
         store = self.open()
-        version = store.db.execute('PRAGMA user_version').fetchone()[0]
+        version = store._db.execute('PRAGMA user_version').fetchone()[0]
         self.assertEqual(version, 14)
         jobs_columns = {row['name']
-                        for row in store.db.execute('PRAGMA table_info(jobs)')}
+                        for row in store._db.execute('PRAGMA table_info(jobs)')}
         self.assertIn('timings', jobs_columns)
         phases = {row['session_id']: row['phase']
-                  for row in store.db.execute('SELECT session_id,phase FROM sessions')}
+                  for row in store._db.execute('SELECT session_id,phase FROM sessions')}
         self.assertEqual(phases, {'s-live': 'running', 's-old': 'ended'})
         live = store.require_session('s-live')
         self.assertEqual(live['organizer_open_id'], 'ou_A')
@@ -111,7 +111,7 @@ class MigrationTests(unittest.TestCase):
 
     def test_v12_unique_indexes_ignore_ended_sessions(self):
         store = self.open()
-        rows = {row['name']: row['sql'] for row in store.db.execute(
+        rows = {row['name']: row['sql'] for row in store._db.execute(
             "SELECT name,sql FROM sqlite_master WHERE type='index' "
             "AND name IN ('sessions_instance','sessions_vc_meeting')")}
         for name in ('sessions_instance', 'sessions_vc_meeting'):
@@ -120,12 +120,12 @@ class MigrationTests(unittest.TestCase):
     def test_claims_backfilled(self):
         store = self.open()
         live_claims = {(row['user_open_id'], row['kind'], row['active'])
-                       for row in store.db.execute(
+                       for row in store._db.execute(
                            "SELECT * FROM session_claims WHERE session_id='s-live'")}
         self.assertIn(('ou_A', 'controller', 1), live_claims)
         self.assertIn(('ou_B', 'subscriber', 1), live_claims)  # approved on non-ended
         self.assertNotIn(('ou_C', 'subscriber', 1), live_claims)  # revoked never claimed
-        old = [row for row in store.db.execute(
+        old = [row for row in store._db.execute(
             "SELECT * FROM session_claims WHERE session_id='s-old'")]
         self.assertTrue(all(row['active'] == 0 for row in old))
 
@@ -145,7 +145,7 @@ class MigrationTests(unittest.TestCase):
         SessionStore.initialize(fresh)
         store = SessionStore(fresh)
         self.addCleanup(store.close)
-        self.assertEqual(store.db.execute('PRAGMA user_version').fetchone()[0], 14)
+        self.assertEqual(store._db.execute('PRAGMA user_version').fetchone()[0], 14)
 
     def test_v9_adds_app_config_table(self):
         # fresh v10 db downgraded to v9 (drop app_config) then reopened
@@ -156,7 +156,7 @@ class MigrationTests(unittest.TestCase):
             db.execute('PRAGMA user_version=9')
         store = SessionStore(v9)
         self.addCleanup(store.close)
-        self.assertEqual(store.db.execute('PRAGMA user_version').fetchone()[0], 14)
+        self.assertEqual(store._db.execute('PRAGMA user_version').fetchone()[0], 14)
         self.assertIsNone(store.app_config_value('idle_timeout_s'))
         row = store.put_app_config('idle_timeout_s', 1200, now=2.0)
         self.assertEqual((row['key'], row['value'], row['updated_by']),
@@ -174,9 +174,9 @@ class MigrationTests(unittest.TestCase):
             db.execute('PRAGMA user_version=8')
         store = SessionStore(early)
         self.addCleanup(store.close)
-        cols = {row['name'] for row in store.db.execute('PRAGMA table_info(users)')}
+        cols = {row['name'] for row in store._db.execute('PRAGMA table_info(users)')}
         self.assertIn('user_id', cols)
-        row = store.db.execute("SELECT * FROM users WHERE open_id='ou_K'").fetchone()
+        row = store._db.execute("SELECT * FROM users WHERE open_id='ou_K'").fetchone()
         self.assertEqual(row['name'], 'Kai HAN')
         self.assertIsNone(row['user_id'])
 
@@ -190,9 +190,9 @@ class MigrationTests(unittest.TestCase):
             db.execute('PRAGMA user_version=5')
         store = SessionStore(early)
         self.addCleanup(store.close)
-        cols = {row['name'] for row in store.db.execute('PRAGMA table_info(sessions)')}
+        cols = {row['name'] for row in store._db.execute('PRAGMA table_info(sessions)')}
         self.assertTrue({'owner_presence', 'observed_at', 'vc_meeting_id'} <= cols)
-        self.assertEqual(store.db.execute('PRAGMA user_version').fetchone()[0], 14)
+        self.assertEqual(store._db.execute('PRAGMA user_version').fetchone()[0], 14)
 
     def test_legacy_requested_rows_get_deadlines_and_single_claim(self):
         with sqlite3.connect(self.path) as db:
@@ -201,7 +201,7 @@ class MigrationTests(unittest.TestCase):
                     "INSERT INTO subscriptions(session_id,subscriber_open_id,state,created_ns) "
                     "VALUES ('s-live','ou_C','requested',?)", (ns,))
         store = self.open()
-        rows = store.db.execute(
+        rows = store._db.execute(
             "SELECT request_no,state,approval_deadline_at FROM subscriptions "
             "WHERE subscriber_open_id='ou_C' ORDER BY request_no").fetchall()
         self.assertEqual([row['state'] for row in rows],

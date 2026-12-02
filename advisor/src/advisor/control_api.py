@@ -67,12 +67,9 @@ class BotControlApi:
                 else:
                     result = self._perform(row)
                 if row['effect'] and row['action'] in ('subscribe','approve','deny','revoke','unsubscribe'):
-                    with self.api.store._lock:
-                        subscription = self.api.store.db.execute(
-                            'SELECT state FROM subscriptions WHERE request_no=?',
-                            (result.get('request_no'),)).fetchone()
-                    if subscription:
-                        result['state'] = subscription['state']
+                    state = self.api.store.subscription_state(result.get('request_no'))
+                    if state is not None:
+                        result['state'] = state
                 result.pop('recorder_command_args', None)
                 self.control.finish(operation_id, 'succeeded', {'result': result}, now=self.api.clock())
             except ApiError as exc:

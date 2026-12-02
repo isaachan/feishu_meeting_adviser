@@ -56,8 +56,7 @@ class SessionSupervisor:
         """Restart recovery: resume loops for all non-ended sessions."""
         self.store.recover()
         self.store.clear_leases()  # single-host v1: prior holders are gone
-        for session in self.store.db.execute(
-                "SELECT session_id,phase FROM sessions WHERE phase IN ('running','paused','draining')"):
+        for session in self.store.recoverable_sessions():
             self.start_session(session['session_id'])
 
     def start_session(self, session_id):
@@ -223,11 +222,9 @@ class SessionSupervisor:
 
     def _apply_result(self, result, now, metadata=None):
         session = self.store.session(result.job['session_id'])
-        state = self.store.db.execute(
-            'SELECT state FROM jobs WHERE job_id=?',
-            (result.job['job_id'],)).fetchone()
+        state = self.store.job_state(result.job['job_id'])
         if (session is None or session['phase'] in ('paused', 'ended')
-                or (state is not None and state['state'] == 'abandoned')):
+                or state == 'abandoned'):
             LOG.info('late gateway result ignored: session=%s', result.job['session_id'])
             return
         timings = (metadata or {}).get('remote_timings') or {}

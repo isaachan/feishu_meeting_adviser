@@ -70,7 +70,7 @@ class Base(unittest.TestCase):
             query += f" AND channel='{channel}'"
         if state:
             query += f" AND state='{state}'"
-        return [dict(row) for row in self.store.db.execute(query)]
+        return [dict(row) for row in self.store._db.execute(query)]
 
 
 class SessionLifecycleTests(Base):
@@ -262,7 +262,7 @@ class DecisionFlowTests(Base):
         self.store.set_phase(sid, 'ended', now=self.now)
         self.assertFalse(self.decide(job, '迟到回答', ['k1']))
         self.assertEqual(self.rows(sid), [])
-        state = self.store.db.execute(
+        state = self.store._db.execute(
             'SELECT state FROM jobs WHERE job_id=?', (job['job_id'],)).fetchone()['state']
         self.assertEqual(state, 'abandoned')
 

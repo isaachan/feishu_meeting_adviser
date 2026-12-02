@@ -97,7 +97,7 @@ class BotControlTests(unittest.TestCase):
         self.assertTrue(self.control.delivery(identifier, 'sending', now=100))
         self.assertFalse(self.control.delivery(identifier, 'sending', now=100))
         self.assertEqual(self.control.notifications(now=230), [])
-        self.assertEqual(self.store.db.execute('SELECT state FROM bot_notifications').fetchone()[0],
+        self.assertEqual(self.store._db.execute('SELECT state FROM bot_notifications').fetchone()[0],
                          'uncertain')
 
     def test_approval_notification_uses_known_applicant_identity(self):
@@ -123,10 +123,10 @@ class BotControlTests(unittest.TestCase):
         path=self.store.path
         self.store.close()
         self.store=SessionStore(path)
-        row=self.store.db.execute(
+        row=self.store._db.execute(
             "SELECT * FROM bot_notifications WHERE uuid='legacy-notice'").fetchone()
         self.assertEqual(row['state'],'pending')
         self.assertEqual(row['recipient'],'ou_B')
         self.assertEqual(json.loads(row['payload'])['text'],'已获同意')
-        self.assertEqual(self.store.db.execute(
+        self.assertEqual(self.store._db.execute(
             "SELECT state FROM outbox WHERE uuid='legacy-notice'").fetchone()[0],'cancelled')

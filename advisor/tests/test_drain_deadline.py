@@ -86,7 +86,7 @@ class ForceEndTests(DrainBase):
                          (1, 1, 1, 1))
         row = self.store.require_session(self.sid)
         self.assertEqual(row['phase'], 'ended')
-        states = {r['uuid']: r['state'] for r in self.store.db.execute(
+        states = {r['uuid']: r['state'] for r in self.store._db.execute(
             'SELECT uuid,state FROM outbox WHERE session_id=?', (self.sid,))}
         self.assertEqual(states[pending_uuid], 'cancelled')
         self.assertEqual(states[sending_uuid], 'uncertain')  # never faked as sent
@@ -143,7 +143,7 @@ class ReplyValidityTests(DrainBase):
         cancelled = self.store.discard_expired_replies(
             self.sid, self.settings, now=NOW + 11)
         self.assertEqual(cancelled, 1)
-        state = self.store.db.execute(
+        state = self.store._db.execute(
             'SELECT state,error FROM outbox WHERE uuid=?', (uuid,)).fetchone()
         self.assertEqual(tuple(state), ('cancelled', 'reply_validity_expired'))
 
@@ -152,7 +152,7 @@ class ReplyValidityTests(DrainBase):
                         deadline=NOW + 10)
         self.assertEqual(
             self.store.expire_stuck_sending(self.sid, now=NOW + 11), 1)
-        state = self.store.db.execute(
+        state = self.store._db.execute(
             "SELECT state,error FROM outbox WHERE session_id=? AND channel='im'",
             (self.sid,)).fetchone()
         self.assertEqual(tuple(state), ('uncertain', 'delivery_budget_exhausted'))

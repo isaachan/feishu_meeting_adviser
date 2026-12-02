@@ -79,7 +79,7 @@ class SupervisorBase(unittest.TestCase):
         return False
 
     def im_rows(self, session_id):
-        return [dict(r) for r in self.store.db.execute(
+        return [dict(r) for r in self.store._db.execute(
             "SELECT * FROM outbox WHERE session_id=? AND channel='im'", (session_id,))]
 
 
@@ -97,7 +97,7 @@ class AutoConsumeTests(SupervisorBase):
                                  error='model_failed', decision=None, elapsed_ms=1)
         self.supervisor._apply_result(result, 1000,
             {'remote_timings': {'tool_events': ['jira_authorization_required']}})
-        rows = [dict(content=r['payload']) for r in self.store.db.execute(
+        rows = [dict(content=r['payload']) for r in self.store._db.execute(
             'SELECT payload FROM bot_notifications WHERE session_id=?',(session['session_id'],))]
         self.assertEqual(len(rows), 2)
         self.assertTrue(any('Jira' in row['content'] and 'jira/submit' in row['content']
@@ -133,7 +133,7 @@ class AutoConsumeTests(SupervisorBase):
             {'remote_timings': {'execution_ms': 9, 'process_start_ms': 2,
                                 'end_to_end_ms': 12},
              'remote_request_id': 'req-0001'})
-        row = self.store.db.execute(
+        row = self.store._db.execute(
             "SELECT timings FROM jobs WHERE job_id='job-t'").fetchone()
         timings = json.loads(row['timings'])
         self.assertEqual(timings['process_start_ms'], 2)
@@ -238,7 +238,7 @@ class ResilienceTests(SupervisorBase):
         self.assertTrue(self.wait_until(
             lambda: self.store.require_session(sid)['error'] == 'model_invalid_evidence'))
         self.assertTrue(self.supervisor._threads[sid].is_alive())
-        job = self.store.db.execute(
+        job = self.store._db.execute(
             'SELECT state FROM jobs WHERE session_id=?', (sid,)).fetchone()
         self.assertEqual(job['state'], 'abandoned')
         # the loop still advances: drain deadline machinery keeps working

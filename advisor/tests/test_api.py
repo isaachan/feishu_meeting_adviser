@@ -450,7 +450,7 @@ class CreateSessionTests(ApiBase):
         status, body = self.join(key='docs-scope')
         self.assertEqual(status, 200)
         self.assertEqual(self.store.materials(body['session_id'])['state'], 'partial')
-        rows = self.store.db.execute(
+        rows = self.store._db.execute(
             "SELECT payload AS content,recipient AS recipient_id,'im' AS channel FROM bot_notifications WHERE session_id=?",
             (body['session_id'],)).fetchall()
         self.assertEqual(len(rows), 1)
@@ -592,7 +592,7 @@ class AdminFaceTests(ApiBase):
         self.assertIsNone(entry['subscriber_name'])  # ou_B never authorized: open_id fallback
         # once ou_B shows up in the directory, later listings carry the name
         # (tombstone throttle: force the 5min re-check window to have passed)
-        self.store.db.execute("UPDATE users SET checked_ns=0 WHERE open_id='ou_B'")
+        self.store._db.execute("UPDATE users SET checked_ns=0 WHERE open_id='ou_B'")
         self.auth.profiles['ou_B'] = {'open_id': 'ou_B', 'name': 'Bob Li',
                                       'en_name': 'Bob Li', 'email': 'bob@nio.com'}
         _, listing = self.get('/admin/sessions')
@@ -839,7 +839,7 @@ class OutboxApiTests(ApiBase):
         status, result = self.post(f"/outbox/{row['uuid']}/result",
                                    {'status': 'sent'}, key='send-1')
         self.assertEqual(result['state'], 'acknowledged')
-        state = self.store.db.execute('SELECT state FROM outbox WHERE uuid=?',
+        state = self.store._db.execute('SELECT state FROM outbox WHERE uuid=?',
                                       (row['uuid'],)).fetchone()['state']
         self.assertEqual(state, 'sent')
         status, empty = self.get('/outbox/pending?limit=5')

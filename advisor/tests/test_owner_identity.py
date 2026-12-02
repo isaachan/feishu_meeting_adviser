@@ -59,7 +59,7 @@ class OwnerIdentityTests(unittest.TestCase):
         self.assertIsNotNone(job)
         self.store.finish_job(job, Decision('none', (), '建议补充预算数据', ('k1',)),
                               now=self.now, settings=self.settings)
-        recipients = {r['recipient_id'] for r in self.store.db.execute(
+        recipients = {r['recipient_id'] for r in self.store._db.execute(
             "SELECT recipient_id FROM outbox WHERE session_id=? AND channel='im'",
             (self.sid,))}
         self.assertEqual(recipients, {'ou_C', 'ou_B'})

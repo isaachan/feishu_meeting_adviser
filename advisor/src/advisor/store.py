@@ -283,12 +283,12 @@ class SessionStore:
         self.max_payload_bytes = max_payload_bytes
         self._lock = threading.RLock()
         database = SQLiteDatabase.open_current(self.path, max_database_bytes=max_database_bytes)
-        self.db = database.connection
+        self._db = database.connection
         try:
             upgrade_schema(database)
-            require_schema(self.db)
+            require_schema(self._db)
         except BaseException:
-            self.db.close()
+            self._db.close()
             raise
 
     @classmethod
@@ -300,7 +300,7 @@ class SessionStore:
             database.close()
 
     def close(self):
-        self.db.close()
+        self._db.close()
 
     def _check_capacity(self):
         if self.payload_bytes() > self.max_payload_bytes:
@@ -308,7 +308,7 @@ class SessionStore:
 
     @_locked
     def payload_bytes(self):
-        return sum(self.db.execute(
+        return sum(self._db.execute(
             f'SELECT COALESCE(SUM(length(CAST({column} AS BLOB))),0) FROM {table}').fetchone()[0]
             for table, column in (('inputs', 'body'), ('context', 'body'),
                                   ('jobs', 'snapshot'), ('jobs', 'result'),
@@ -316,8 +316,38 @@ class SessionStore:
                                   ('session_materials', 'body')))
 
     def unit_of_work(self, *, fault=None) -> UnitOfWork:
-        return UnitOfWork(self.db, capacity_check=self._check_capacity, fault=fault,
+        return UnitOfWork(self._db, capacity_check=self._check_capacity, fault=fault,
                           lock=self._lock)
+
+    # -- idempotency ------------------------------------------------------
+
+    @_locked
+    def idempotent_response(self, key):
+        """Previously stored response for an idempotency key, or None."""
+        row = self._db.execute(
+            'SELECT response FROM idempotency WHERE key=?', (key,)).fetchone()
+        return json.loads(row['response']) if row is not None else None
+
+    def save_idempotent_response(self, key, response, *, now):
+        with self.unit_of_work() as tx:
+            tx.connection.execute(
+                'INSERT OR IGNORE INTO idempotency(key,response,created_ns) VALUES (?,?,?)',
+                (key, json.dumps(response, ensure_ascii=False), int(now * 1e9)))
+
+    # -- bot operations (Bot control plane durability) ---------------------
+
+    @_locked
+    def bot_operation(self, operation_id):
+        row = self._db.execute(
+            'SELECT * FROM bot_operations WHERE operation_id=?', (operation_id,)).fetchone()
+        return dict(row) if row is not None else None
+
+    @_locked
+    def pending_bot_operations(self, limit=10):
+        return [dict(r) for r in self._db.execute(
+            "SELECT * FROM bot_operations b WHERE state='pending' AND NOT EXISTS ("
+            "SELECT 1 FROM bot_operations p WHERE p.actor=b.actor AND p.state='pending' "
+            "AND p.rowid<b.rowid) ORDER BY created_at,rowid LIMIT ?", (limit,))]
 
     # -- sessions ---------------------------------------------------------
 
@@ -424,7 +454,7 @@ class SessionStore:
 
     @_locked
     def session(self, session_id):
-        row = self.db.execute('SELECT * FROM sessions WHERE session_id=?', (session_id,)).fetchone()
+        row = self._db.execute('SELECT * FROM sessions WHERE session_id=?', (session_id,)).fetchone()
         if row is None:
             return None
         value = dict(row)
@@ -439,7 +469,7 @@ class SessionStore:
 
     @_locked
     def session_token(self, session_id):
-        row = self.db.execute(
+        row = self._db.execute(
             'SELECT stream_token,phase FROM sessions WHERE session_id=?', (session_id,)).fetchone()
         return dict(row) if row else None
 
@@ -451,11 +481,11 @@ class SessionStore:
         if owner_open_id is not None:
             query = query.replace('WHERE phase', 'WHERE owner_open_id=? AND phase')
             params = (owner_open_id,)
-        return [dict(row) for row in self.db.execute(query, params)]
+        return [dict(row) for row in self._db.execute(query, params)]
 
     @_locked
     def claimed_session_title(self, open_id):
-        row = self.db.execute(
+        row = self._db.execute(
             'SELECT s.title FROM session_claims c JOIN sessions s ON s.session_id=c.session_id '
             'WHERE c.user_open_id=? AND c.active=1 LIMIT 1', (open_id,)).fetchone()
         return row['title'] if row else None
@@ -463,9 +493,31 @@ class SessionStore:
     @_locked
     def list_sessions_all(self, limit=500):
         """Admin face (CONTRACT_ADVISOR_API §9): every owner, every phase."""
-        rows = self.db.execute(
+        rows = self._db.execute(
             'SELECT * FROM sessions ORDER BY started_at DESC LIMIT ?', (limit,))
         return [dict(row) for row in rows]
+
+    @_locked
+    def find_active_session(self, owner_open_id, meeting_no, *,
+                            phases=('running', 'paused')):
+        """Reuse shortcut: the owner's newest non-ended session for a meeting."""
+        placeholders = ','.join('?' * len(phases))
+        row = self._db.execute(
+            f'SELECT * FROM sessions WHERE owner_open_id=? AND meeting_no=? '
+            f"AND phase IN ({placeholders}) ORDER BY started_at DESC LIMIT 1",
+            (owner_open_id, meeting_no, *phases)).fetchone()
+        if row is None:
+            return None
+        value = dict(row)
+        value.pop('stream_token', None)
+        return value
+
+    @_locked
+    def recoverable_sessions(self):
+        """Restart recovery: sessions whose supervisor loop must be resumed."""
+        return [dict(row) for row in self._db.execute(
+            "SELECT session_id,phase FROM sessions "
+            "WHERE phase IN ('running','paused','draining')")]
 
     # -- identity directory (CONTRACT_ADVISOR_API §9.1) ----------------------
 
@@ -474,7 +526,7 @@ class SessionStore:
                     user_id=None, now=None):
         """Latest-wins profile upsert; NULL fields keep their existing values."""
         moment = time.time() if now is None else now
-        self.db.execute(
+        self._db.execute(
             '''INSERT INTO users(open_id,name,en_name,email,user_id,checked_ns)
                VALUES(?,?,?,?,?,?)
                ON CONFLICT(open_id) DO UPDATE SET
@@ -488,7 +540,7 @@ class SessionStore:
     @_locked
     def users_missing_user_id(self, limit=50):
         """Directory rows captured before CONTRACT_AUTH v1.7 (login names)."""
-        rows = self.db.execute(
+        rows = self._db.execute(
             'SELECT open_id FROM users WHERE user_id IS NULL LIMIT ?', (limit,))
         return [row['open_id'] for row in rows]
 
@@ -497,14 +549,34 @@ class SessionStore:
         ids = tuple(open_ids)
         if not ids:
             return {}
-        rows = self.db.execute(
+        rows = self._db.execute(
             f"SELECT * FROM users WHERE open_id IN ({','.join('?' * len(ids))})", ids)
         return {row['open_id']: dict(row) for row in rows}
 
     @_locked
+    def find_user_by_login(self, login_name, email_domain):
+        """Resolve a login to a unique open_id (Feishu user_id, then email).
+
+        Returns None when the directory cannot resolve it uniquely.
+        """
+        rows = self._db.execute(
+            'SELECT open_id FROM users WHERE user_id IS NOT NULL '
+            'AND lower(user_id)=lower(?)', (login_name,)).fetchall()
+        if len(rows) == 1:
+            return rows[0]['open_id']
+        if len(rows) > 1:  # ambiguous login names never resolve
+            return None
+        email = login_name if '@' in login_name else f'{login_name}@{email_domain}'
+        rows = self._db.execute(
+            'SELECT open_id FROM users WHERE lower(email)=lower(?)', (email,)).fetchall()
+        if len(rows) == 1:
+            return rows[0]['open_id']
+        return None
+
+    @_locked
     def all_subscriptions(self, limit=2000):
         """Admin face: every subscription row, newest request_no first."""
-        rows = self.db.execute(
+        rows = self._db.execute(
             'SELECT request_no,session_id,subscriber_open_id,state FROM subscriptions '
             'ORDER BY request_no DESC LIMIT ?', (limit,))
         return [dict(row) for row in rows]
@@ -689,7 +761,7 @@ class SessionStore:
     @_locked
     def active_sessions_by_meeting_no(self, meeting_no):
         """S3 目标解析：同号全部 running/paused 会话（>1 个时上层报 meeting_ambiguous）。"""
-        rows = self.db.execute(
+        rows = self._db.execute(
             "SELECT * FROM sessions WHERE meeting_no=? AND phase IN ('running','paused') "
             'ORDER BY started_at DESC', (meeting_no,)).fetchall()
         return [dict(row) for row in rows]
@@ -698,14 +770,14 @@ class SessionStore:
 
     @_locked
     def active_claim(self, user_open_id):
-        row = self.db.execute(
+        row = self._db.execute(
             'SELECT * FROM session_claims WHERE user_open_id=? AND active=1',
             (user_open_id,)).fetchone()
         return dict(row) if row else None
 
     @_locked
     def claims_for_session(self, session_id):
-        return [dict(row) for row in self.db.execute(
+        return [dict(row) for row in self._db.execute(
             'SELECT * FROM session_claims WHERE session_id=? ORDER BY created_ns',
             (session_id,))]
 
@@ -722,12 +794,12 @@ class SessionStore:
 
     @_locked
     def supervisor_grants(self):
-        return [dict(row) for row in self.db.execute(
+        return [dict(row) for row in self._db.execute(
             'SELECT * FROM supervisor_grants ORDER BY login_name')]
 
     @_locked
     def enabled_supervisor_open_ids(self):
-        return {row['open_id'] for row in self.db.execute(
+        return {row['open_id'] for row in self._db.execute(
             'SELECT open_id FROM supervisor_grants WHERE enabled=1 AND open_id IS NOT NULL')}
 
     def put_supervisor_grant(self, login_name, *, open_id, enabled, updated_by='admin',
@@ -744,7 +816,7 @@ class SessionStore:
                      updated_ns=excluded.updated_ns, updated_by=excluded.updated_by''',
                 (login_name, open_id, 1 if enabled else 0,
                  int(moment * 1_000_000_000), updated_by))
-        row = self.db.execute('SELECT * FROM supervisor_grants WHERE login_name=?',
+        row = self._db.execute('SELECT * FROM supervisor_grants WHERE login_name=?',
                               (login_name,)).fetchone()
         return dict(row)
 
@@ -752,7 +824,7 @@ class SessionStore:
 
     @_locked
     def app_config_row(self, key):
-        row = self.db.execute('SELECT * FROM app_config WHERE key=?', (key,)).fetchone()
+        row = self._db.execute('SELECT * FROM app_config WHERE key=?', (key,)).fetchone()
         return dict(row) if row else None
 
     @_locked
@@ -803,12 +875,12 @@ class SessionStore:
         """Resolve a device token to its row (or None); refreshes last_seen."""
         if not isinstance(token, str) or not token:
             return None
-        row = self.db.execute('SELECT * FROM gui_devices WHERE token_sha256=?',
+        row = self._db.execute('SELECT * FROM gui_devices WHERE token_sha256=?',
                               (self._device_sha256(token),)).fetchone()
         if row is None:
             return None
         moment = time.time() if now is None else now
-        self.db.execute('UPDATE gui_devices SET last_seen_ns=? WHERE token_sha256=?',
+        self._db.execute('UPDATE gui_devices SET last_seen_ns=? WHERE token_sha256=?',
                         (int(moment * 1_000_000_000), self._device_sha256(token)))
         return dict(row)
 
@@ -861,12 +933,12 @@ class SessionStore:
 
     @_locked
     def live_sources(self, session_id):
-        return [row['source'] for row in self.db.execute(
+        return [row['source'] for row in self._db.execute(
             "SELECT source FROM sources WHERE session_id=? AND state='live'",
             (session_id,))]
 
     def source_row(self, session_id, source):
-        row = self.db.execute(
+        row = self._db.execute(
             'SELECT * FROM sources WHERE session_id=? AND source=?', (session_id, source)).fetchone()
         return dict(row) if row else None
 
@@ -926,7 +998,7 @@ class SessionStore:
 
     @_locked
     def sources_ready_for_drain(self, session_id):
-        rows = self.db.execute(
+        rows = self._db.execute(
             'SELECT state FROM sources WHERE session_id=?', (session_id,)).fetchall()
         if not rows:
             return True  # 从未连接：由会话空闲超时兜底（视为可排空）
@@ -964,13 +1036,13 @@ class SessionStore:
 
     @_locked
     def context_rows(self, session_id, *, limit):
-        return [dict(row) for row in self.db.execute(
+        return [dict(row) for row in self._db.execute(
             'SELECT * FROM context WHERE session_id=? ORDER BY generation DESC LIMIT ?',
             (session_id, limit))]
 
     @_locked
     def context_count(self, session_id):
-        return self.db.execute(
+        return self._db.execute(
             'SELECT count(*) FROM context WHERE session_id=?', (session_id,)).fetchone()[0]
 
     @_locked
@@ -978,7 +1050,7 @@ class SessionStore:
         """Admin face (CONTRACT_ADVISOR_API §9.6): merged human caption +
         LLM reply timeline, oldest first; time is unix seconds or None."""
         records = []
-        for row in self.db.execute(
+        for row in self._db.execute(
                 'SELECT body FROM context WHERE session_id=? ORDER BY generation',
                 (session_id,)):
             caption = caption_from_json(row['body'])
@@ -989,7 +1061,7 @@ class SessionStore:
                             'time': stamp / 1e9 if stamp is not None else None,
                             'speaker': caption.speaker_name or caption.speaker_id,
                             'text': caption.text})
-        for row in self.db.execute(
+        for row in self._db.execute(
                 "SELECT content,created_ns FROM outbox WHERE session_id=? "
                 "AND kind='reply' AND channel='local' ORDER BY created_ns", (session_id,)):
             records.append({'type': 'llm', 'time': row['created_ns'] / 1e9,
@@ -1000,14 +1072,14 @@ class SessionStore:
 
     @_locked
     def context_row(self, session_id, sentence_key):
-        row = self.db.execute(
+        row = self._db.execute(
             'SELECT body,suppressed FROM context WHERE session_id=? AND sentence_key=?',
             (session_id, sentence_key)).fetchone()
         return dict(row) if row else None
 
     @_locked
     def materials(self, session_id):
-        row = self.db.execute(
+        row = self._db.execute(
             'SELECT body FROM session_materials WHERE session_id=?', (session_id,)).fetchone()
         return decode_mapping(row['body']) if row else None
 
@@ -1044,14 +1116,14 @@ class SessionStore:
 
     @_locked
     def pending_reply_row(self, session_id):
-        row = self.db.execute(
+        row = self._db.execute(
             "SELECT * FROM outbox WHERE session_id=? AND kind='reply' AND state='pending' "
             "AND channel='im' ORDER BY created_ns DESC LIMIT 1", (session_id,)).fetchone()
         return dict(row) if row else None
 
     @_locked
     def recent_reply_rows(self, session_id, *, limit):
-        return [dict(row) for row in self.db.execute(
+        return [dict(row) for row in self._db.execute(
             "SELECT content,state FROM outbox WHERE session_id=? "
             "AND state IN ('sent','uncertain') GROUP BY answer_uuid "
             'ORDER BY created_ns DESC LIMIT ?', (session_id, limit))]
@@ -1098,7 +1170,7 @@ class SessionStore:
             tx.connection.execute(
                 "UPDATE jobs SET snapshot=? WHERE job_id=? AND state='pending'",
                 (encode(snapshot), job_id))
-        row = self.db.execute('SELECT * FROM jobs WHERE job_id=?', (job_id,)).fetchone()
+        row = self._db.execute('SELECT * FROM jobs WHERE job_id=?', (job_id,)).fetchone()
         return dict(row) if row else None
 
     def finish_job(self, job, decision, *, now=None, settings=None):
@@ -1135,12 +1207,12 @@ class SessionStore:
         """Persist the merged gateway + advisor observation for one task."""
         if not isinstance(timings, dict) or not timings:
             return
-        self.db.execute('UPDATE jobs SET timings=? WHERE job_id=?',
+        self._db.execute('UPDATE jobs SET timings=? WHERE job_id=?',
                         (json.dumps(timings, ensure_ascii=False), job_id))
 
     @_locked
     def session_job_timings(self, session_id):
-        rows = self.db.execute(
+        rows = self._db.execute(
             'SELECT job_id,generation,state,created_ns,timings FROM jobs '
             'WHERE session_id=? ORDER BY created_ns', (session_id,)).fetchall()
         jobs = []
@@ -1161,16 +1233,28 @@ class SessionStore:
 
     @_locked
     def inflight_jobs(self, session_id):
-        return self.db.execute(
+        return self._db.execute(
             "SELECT count(*) FROM jobs WHERE session_id=? AND state IN ('pending','running')",
             (session_id,)).fetchone()[0]
+
+    @_locked
+    def job_state(self, job_id):
+        row = self._db.execute(
+            'SELECT state FROM jobs WHERE job_id=?', (job_id,)).fetchone()
+        return row['state'] if row is not None else None
 
     # -- outbox transport surface -------------------------------------------
 
     @_locked
+    def outbox_row(self, uuid):
+        row = self._db.execute(
+            'SELECT uuid,state,session_id FROM outbox WHERE uuid=?', (uuid,)).fetchone()
+        return dict(row) if row is not None else None
+
+    @_locked
     def next_reply(self, session_id, *, now):
         session = self.require_session(session_id)
-        row = self.db.execute(
+        row = self._db.execute(
             '''SELECT * FROM outbox AS candidate
                WHERE session_id=? AND kind='reply' AND channel='im' AND state='pending'
                  AND (? >= ? OR EXISTS(
@@ -1183,7 +1267,7 @@ class SessionStore:
 
     @_locked
     def pending_im_rows(self, *, limit=10):
-        return [dict(row) for row in self.db.execute(
+        return [dict(row) for row in self._db.execute(
             "SELECT o.uuid,o.session_id,o.kind,o.content,o.channel,o.recipient_id,"
             "o.created_ns,0 AS attempts,s.title,s.meeting_no FROM outbox o "
             'JOIN sessions s ON s.session_id=o.session_id '
@@ -1247,7 +1331,7 @@ class SessionStore:
 
     @_locked
     def reply_statistics(self, session_id):
-        counts = {r['state']: r['n'] for r in self.db.execute(
+        counts = {r['state']: r['n'] for r in self._db.execute(
             'SELECT state,count(*) n FROM outbox WHERE session_id=? GROUP BY state', (session_id,))}
         return {'pending_replies': counts.get('pending', 0),
                 'uncertain_replies': counts.get('uncertain', 0) + counts.get('sending', 0),
@@ -1272,12 +1356,18 @@ class SessionStore:
             return False
         if self.inflight_jobs(session_id):
             return False
-        pending = self.db.execute(
+        pending = self._db.execute(
             "SELECT 1 FROM outbox WHERE session_id=? AND kind='reply' AND state IN ('pending','sending') "
             'LIMIT 1', (session_id,)).fetchone()
         return pending is None
 
     # -- subscriptions ------------------------------------------------------
+
+    @_locked
+    def subscription_state(self, request_no):
+        row = self._db.execute(
+            'SELECT state FROM subscriptions WHERE request_no=?', (request_no,)).fetchone()
+        return row['state'] if row is not None else None
 
     @staticmethod
     def _subscription_notice(tx, row, meeting, state, moment):
@@ -1462,7 +1552,7 @@ class SessionStore:
 
     @_locked
     def subscriptions_for_subscriber(self, subscriber_open_id):
-        rows = self.db.execute(
+        rows = self._db.execute(
             'SELECT s.request_no, s.session_id, s.state, e.meeting_no, e.title '
             'FROM subscriptions s JOIN sessions e ON e.session_id = s.session_id '
             'WHERE s.subscriber_open_id=? ORDER BY s.request_no DESC',
@@ -1472,7 +1562,7 @@ class SessionStore:
                  'state': row['state']} for row in rows]
 
     def subscriptions_for(self, session_id):
-        return [dict(row) for row in self.db.execute(
+        return [dict(row) for row in self._db.execute(
             'SELECT request_no,subscriber_open_id,state FROM subscriptions '
             'WHERE session_id=? ORDER BY request_no', (session_id,))]
 
@@ -1481,12 +1571,12 @@ class SessionStore:
         session = self.require_session(session_id)
         now = time.time() if now is None else now
         pending = max(0, session['generation'] - session['decided_generation'])
-        running = self.db.execute(
+        running = self._db.execute(
             "SELECT 1 FROM jobs WHERE session_id=? AND state='running' LIMIT 1",
             (session_id,)).fetchone()
         state = ('running' if running else 'backoff' if pending and session['retry_at'] > now
                  else 'waiting' if pending else 'idle')
-        sources = [dict(row) for row in self.db.execute(
+        sources = [dict(row) for row in self._db.execute(
             'SELECT source,state,acked_sequence FROM sources WHERE session_id=?', (session_id,))]
         return {'session_id': session_id, 'phase': session['phase'],
                 'owner_open_id': session['owner_open_id'],
