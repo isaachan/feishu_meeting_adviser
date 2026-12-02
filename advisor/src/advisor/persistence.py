@@ -224,6 +224,11 @@ class SessionRepository:
         if changed != 1:
             raise StorageError('unknown adviser session')
 
+    def bump_generation(self, session_id: str, generation: int) -> None:
+        self.connection.execute(
+            'UPDATE sessions SET generation=? WHERE session_id=?',
+            (generation, session_id))
+
     def set_cooldown(self, session_id: str, until: float) -> None:
         changed = self.connection.execute(
             'UPDATE sessions SET cooldown_until=? WHERE session_id=?',
@@ -390,6 +395,152 @@ class SubscriptionRepository:
         return tuple(sorted(recipients))
 
 
+class IdempotencyRepository:
+    def __init__(self, connection: sqlite3.Connection):
+        self.connection = connection
+
+    def response(self, key: str) -> str | None:
+        row = self.connection.execute(
+            'SELECT response FROM idempotency WHERE key=?', (key,)).fetchone()
+        return row['response'] if row else None
+
+    def save(self, key: str, response: str, *, now_ns: int) -> None:
+        self.connection.execute(
+            'INSERT OR IGNORE INTO idempotency(key,response,created_ns) VALUES (?,?,?)',
+            (key, response, now_ns))
+
+
+class ControlRepository:
+    def __init__(self, connection: sqlite3.Connection):
+        self.connection = connection
+
+    def operation(self, operation_id: str) -> dict | None:
+        row = self.connection.execute(
+            'SELECT * FROM bot_operations WHERE operation_id=?', (operation_id,)).fetchone()
+        return dict(row) if row is not None else None
+
+    def pending_operations(self, limit: int) -> list[dict]:
+        return [dict(row) for row in self.connection.execute(
+            "SELECT * FROM bot_operations b WHERE state='pending' AND NOT EXISTS ("
+            "SELECT 1 FROM bot_operations p WHERE p.actor=b.actor AND p.state='pending' "
+            "AND p.rowid<b.rowid) ORDER BY created_at,rowid LIMIT ?", (limit,))]
+
+    def cancel_notification(self, event_id: str) -> None:
+        self.connection.execute(
+            "UPDATE bot_notifications SET state='cancelled' "
+            "WHERE event_id=? AND state='pending'", (event_id,))
+
+
+class IngestRepository:
+    def __init__(self, connection: sqlite3.Connection):
+        self.connection = connection
+
+    def ensure_source(self, session_id: str, source: str, *, now_ns: int) -> None:
+        self.connection.execute(
+            'INSERT OR IGNORE INTO sources(session_id,source,last_seen_ns) VALUES (?,?,?)',
+            (session_id, source, now_ns))
+
+    def live_sources(self, session_id: str) -> list[str]:
+        return [row['source'] for row in self.connection.execute(
+            "SELECT source FROM sources WHERE session_id=? AND state='live'", (session_id,))]
+
+    def source_row(self, session_id: str, source: str) -> dict | None:
+        row = self.connection.execute(
+            'SELECT * FROM sources WHERE session_id=? AND source=?',
+            (session_id, source)).fetchone()
+        return dict(row) if row else None
+
+    def advance_source(self, session_id: str, source: str, sequence: int, *,
+                       now_ns: int) -> bool:
+        row = self.connection.execute(
+            'SELECT acked_sequence FROM sources WHERE session_id=? AND source=?',
+            (session_id, source)).fetchone()
+        if row is None:
+            raise StorageError('unknown source')
+        if sequence <= row['acked_sequence']:
+            return False
+        self.connection.execute(
+            'UPDATE sources SET acked_sequence=?,last_seen_ns=? '
+            'WHERE session_id=? AND source=?', (sequence, now_ns, session_id, source))
+        return True
+
+    def mark_drained(self, session_id: str, source: str, last_sequence: int) -> None:
+        self.connection.execute(
+            "UPDATE sources SET state='drained',last_sequence=? "
+            'WHERE session_id=? AND source=?', (last_sequence, session_id, source))
+
+    def mark_lost(self, session_id: str, source: str, *, lost_from=None,
+                  lost_to=None) -> None:
+        self.connection.execute(
+            "UPDATE sources SET state='lost',lost_from=?,lost_to=? "
+            'WHERE session_id=? AND source=?', (lost_from, lost_to, session_id, source))
+
+    def reset_source(self, session_id: str, source: str, acked_sequence: int) -> None:
+        self.connection.execute(
+            "UPDATE sources SET state='live',acked_sequence=?,last_sequence=NULL,"
+            'lost_from=NULL,lost_to=NULL WHERE session_id=? AND source=?',
+            (acked_sequence, session_id, source))
+
+    def record_gap(self, session_id: str, source: str, lost_from, lost_to) -> None:
+        self.connection.execute(
+            'UPDATE sources SET lost_from=?,lost_to=? WHERE session_id=? AND source=?',
+            (lost_from, lost_to, session_id, source))
+
+    def source_states(self, session_id: str) -> list[str]:
+        return [row['state'] for row in self.connection.execute(
+            'SELECT state FROM sources WHERE session_id=?', (session_id,))]
+
+    def insert_input(self, delivery_id: str, session_id: str, sequence: int, body: str, *,
+                     now_ns: int) -> bool:
+        return bool(self.connection.execute(
+            'INSERT OR IGNORE INTO inputs(delivery_id,session_id,sequence,body,created_ns) '
+            'VALUES (?,?,?,?,?)',
+            (delivery_id, session_id, sequence, body, now_ns)).rowcount)
+
+    def upsert_context(self, session_id: str, sentence_key: str, body: str,
+                       generation: int) -> None:
+        self.connection.execute(
+            'INSERT INTO context(session_id,sentence_key,body,suppressed,generation) '
+            'VALUES (?,?,?,0,?) ON CONFLICT(session_id,sentence_key) DO UPDATE SET '
+            'body=excluded.body,suppressed=0,generation=excluded.generation',
+            (session_id, sentence_key, body, generation))
+
+    def context_rows(self, session_id: str, *, limit: int) -> list[dict]:
+        return [dict(row) for row in self.connection.execute(
+            'SELECT * FROM context WHERE session_id=? ORDER BY generation DESC LIMIT ?',
+            (session_id, limit))]
+
+    def context_count(self, session_id: str) -> int:
+        return self.connection.execute(
+            'SELECT count(*) FROM context WHERE session_id=?', (session_id,)).fetchone()[0]
+
+    def context_row(self, session_id: str, sentence_key: str) -> dict | None:
+        row = self.connection.execute(
+            'SELECT body,suppressed FROM context WHERE session_id=? AND sentence_key=?',
+            (session_id, sentence_key)).fetchone()
+        return dict(row) if row else None
+
+    def transcript_context(self, session_id: str) -> list[str]:
+        return [row['body'] for row in self.connection.execute(
+            'SELECT body FROM context WHERE session_id=? ORDER BY generation',
+            (session_id,))]
+
+    def transcript_replies(self, session_id: str) -> list[dict]:
+        return [dict(row) for row in self.connection.execute(
+            "SELECT content,created_ns FROM outbox WHERE session_id=? "
+            "AND kind='reply' AND channel='local' ORDER BY created_ns", (session_id,))]
+
+    def insert_material(self, session_id: str, body: str, *, now_ns: int) -> None:
+        self.connection.execute(
+            'INSERT INTO session_materials(session_id,body,loaded_ns) VALUES (?,?,?)',
+            (session_id, body, now_ns))
+
+    def material(self, session_id: str) -> str | None:
+        row = self.connection.execute(
+            'SELECT body FROM session_materials WHERE session_id=?', (session_id,)).fetchone()
+        return row['body'] if row else None
+
+
 class UnitOfWork:
     """One transaction shared by repositories; repositories never commit."""
 
@@ -403,6 +554,9 @@ class UnitOfWork:
         self.sessions = SessionRepository(connection, self._fault)
         self.outbox = ReplyOutboxRepository(connection, self._fault)
         self.subscriptions = SubscriptionRepository(connection, self._fault)
+        self.idempotency = IdempotencyRepository(connection)
+        self.control = ControlRepository(connection)
+        self.ingest = IngestRepository(connection)
 
     def __enter__(self):
         if self._lock is not None:

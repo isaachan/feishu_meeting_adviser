@@ -21,7 +21,9 @@ from .models import (Caption, MaterialState, SourceState,
                      caption_from_json, caption_to_dict, digest, epoch_ns)
 from .persistence import (DEFAULT_DRAIN_DEADLINE_S, SCHEMA, SCHEMA_VERSION,
                           SESSION_PHASES, SESSION_TRANSITIONS,
-                          UnitOfWork, decode_mapping, encode, meeting_instance_key)
+                          ControlRepository, IdempotencyRepository,
+                          IngestRepository, UnitOfWork, decode_mapping, encode,
+                          meeting_instance_key)
 from .snapshot import SnapshotBuilder, is_reply_evidence_caption
 from .decision import DecisionApplier
 from .sqlite import SQLiteDatabase
@@ -304,6 +306,9 @@ class SessionStore:
         self._db = database.connection
         self.identity = IdentityStore(self._db, lock=self._lock,
                                       unit_of_work=self.unit_of_work)
+        self.idempotency = IdempotencyRepository(self._db)
+        self.control = ControlRepository(self._db)
+        self.ingest = IngestRepository(self._db)
         try:
             upgrade_schema(database)
             require_schema(self._db)
@@ -344,30 +349,23 @@ class SessionStore:
     @_locked
     def idempotent_response(self, key):
         """Previously stored response for an idempotency key, or None."""
-        row = self._db.execute(
-            'SELECT response FROM idempotency WHERE key=?', (key,)).fetchone()
-        return json.loads(row['response']) if row is not None else None
+        raw = self.idempotency.response(key)
+        return json.loads(raw) if raw is not None else None
 
     def save_idempotent_response(self, key, response, *, now):
         with self.unit_of_work() as tx:
-            tx.connection.execute(
-                'INSERT OR IGNORE INTO idempotency(key,response,created_ns) VALUES (?,?,?)',
-                (key, json.dumps(response, ensure_ascii=False), int(now * 1e9)))
+            tx.idempotency.save(key, json.dumps(response, ensure_ascii=False),
+                                now_ns=int(now * 1e9))
 
     # -- bot operations (Bot control plane durability) ---------------------
 
     @_locked
     def bot_operation(self, operation_id):
-        row = self._db.execute(
-            'SELECT * FROM bot_operations WHERE operation_id=?', (operation_id,)).fetchone()
-        return dict(row) if row is not None else None
+        return self.control.operation(operation_id)
 
     @_locked
     def pending_bot_operations(self, limit=10):
-        return [dict(r) for r in self._db.execute(
-            "SELECT * FROM bot_operations b WHERE state='pending' AND NOT EXISTS ("
-            "SELECT 1 FROM bot_operations p WHERE p.actor=b.actor AND p.state='pending' "
-            "AND p.rowid<b.rowid) ORDER BY created_at,rowid LIMIT ?", (limit,))]
+        return self.control.pending_operations(limit)
 
     # -- sessions ---------------------------------------------------------
 
@@ -466,9 +464,8 @@ class SessionStore:
                 "INSERT INTO session_claims(user_open_id,session_id,kind,active,created_ns) "
                 "VALUES (?,?,'controller',1,?)",
                 (owner_open_id, session_id, int(moment * 1_000_000_000)))
-            tx.connection.execute(
-                'INSERT INTO session_materials(session_id,body,loaded_ns) VALUES (?,?,?)',
-                (session_id, encode(material), int(moment * 1_000_000_000)))
+            tx.ingest.insert_material(session_id, encode(material),
+                                      now_ns=int(moment * 1_000_000_000))
             record_effect(tx, operation_id, {'session_id': session_id})
         return self.session(session_id), False
 
@@ -846,37 +843,23 @@ class SessionStore:
     def ensure_source(self, session_id, source, *, now=None):
         moment = time.time() if now is None else now
         with self.unit_of_work() as tx:
-            tx.connection.execute(
-                'INSERT OR IGNORE INTO sources(session_id,source,last_seen_ns) VALUES (?,?,?)',
-                (session_id, source, int(moment * 1_000_000_000)))
+            tx.ingest.ensure_source(session_id, source,
+                                    now_ns=int(moment * 1_000_000_000))
 
     @_locked
     def live_sources(self, session_id):
-        return [row['source'] for row in self._db.execute(
-            "SELECT source FROM sources WHERE session_id=? AND state='live'",
-            (session_id,))]
+        return self.ingest.live_sources(session_id)
 
     @_locked
     def source_row(self, session_id, source):
-        row = self._db.execute(
-            'SELECT * FROM sources WHERE session_id=? AND source=?', (session_id, source)).fetchone()
-        return dict(row) if row else None
+        return self.ingest.source_row(session_id, source)
 
     def source_ack(self, session_id, source, sequence, *, now=None):
         """Advance the durable cursor; control messages do not refresh audio idle."""
         moment = time.time() if now is None else now
         with self.unit_of_work() as tx:
-            row = tx.connection.execute(
-                'SELECT acked_sequence FROM sources WHERE session_id=? AND source=?',
-                (session_id, source)).fetchone()
-            if row is None:
-                raise StorageError('unknown source')
-            if sequence <= row['acked_sequence']:
-                return False
-            tx.connection.execute(
-                'UPDATE sources SET acked_sequence=?,last_seen_ns=? WHERE session_id=? AND source=?',
-                (sequence, int(moment * 1_000_000_000), session_id, source))
-        return True
+            return tx.ingest.advance_source(
+                session_id, source, sequence, now_ns=int(moment * 1_000_000_000))
 
     def record_audio_at(self, session_id, *, now=None):
         """Only an accepted binary audio frame may advance session idle time."""
@@ -891,39 +874,29 @@ class SessionStore:
 
     def mark_source_drained(self, session_id, source, last_sequence):
         with self.unit_of_work() as tx:
-            tx.connection.execute(
-                "UPDATE sources SET state='drained',last_sequence=? "
-                'WHERE session_id=? AND source=?', (last_sequence, session_id, source))
+            tx.ingest.mark_drained(session_id, source, last_sequence)
 
     def mark_source_lost(self, session_id, source, *, lost_from=None, lost_to=None):
         with self.unit_of_work() as tx:
-            tx.connection.execute(
-                "UPDATE sources SET state='lost',lost_from=?,lost_to=? "
-                'WHERE session_id=? AND source=?', (lost_from, lost_to, session_id, source))
+            tx.ingest.mark_lost(session_id, source, lost_from=lost_from, lost_to=lost_to)
 
     def source_reset(self, session_id, source, acked_sequence):
         """New capture epoch: reset cursor and prior run's drain marker."""
         with self.unit_of_work() as tx:
-            tx.connection.execute(
-                "UPDATE sources SET state='live',acked_sequence=?,last_sequence=NULL,lost_from=NULL,"
-                'lost_to=NULL WHERE session_id=? AND source=?',
-                (acked_sequence, session_id, source))
+            tx.ingest.reset_source(session_id, source, acked_sequence)
 
     def record_source_gap(self, session_id, source, lost_from, lost_to):
         """Explicit missing range (resume with first_sequence > cursor+1)."""
         with self.unit_of_work() as tx:
-            tx.connection.execute(
-                "UPDATE sources SET lost_from=?,lost_to=? "
-                'WHERE session_id=? AND source=?', (lost_from, lost_to, session_id, source))
+            tx.ingest.record_gap(session_id, source, lost_from, lost_to)
 
     @_locked
     def sources_ready_for_drain(self, session_id):
-        rows = self._db.execute(
-            'SELECT state FROM sources WHERE session_id=?', (session_id,)).fetchall()
-        if not rows:
+        states = self.ingest.source_states(session_id)
+        if not states:
             return True  # 从未连接：由会话空闲超时兜底（视为可排空）
-        return all(row['state'] in (SourceState.DRAINED.value, SourceState.LOST.value)
-                   for row in rows)
+        return all(state in (SourceState.DRAINED.value, SourceState.LOST.value)
+                   for state in states)
 
     # -- ingest (STT final captions) ---------------------------------------
 
@@ -937,43 +910,31 @@ class SessionStore:
             session = tx.sessions.require(session_id)
             if session['phase'] != 'running':
                 raise StateError('session_not_recording')
-            added = tx.connection.execute(
-                'INSERT OR IGNORE INTO inputs(delivery_id,session_id,sequence,body,created_ns) '
-                'VALUES (?,?,?,?,?)',
-                (delivery_id, session_id, session['generation'] + 1,
-                 encode(caption_to_dict(caption)), int(moment * 1_000_000_000))).rowcount
-            if not added:
-                return False
             generation = session['generation'] + 1
-            tx.connection.execute(
-                'INSERT INTO context(session_id,sentence_key,body,suppressed,generation) '
-                'VALUES (?,?,?,0,?) ON CONFLICT(session_id,sentence_key) DO UPDATE SET '
-                'body=excluded.body,suppressed=0,generation=excluded.generation',
-                (session_id, caption.sentence_key, encode(caption_to_dict(caption)), generation))
-            tx.connection.execute(
-                'UPDATE sessions SET generation=? WHERE session_id=?', (generation, session_id))
+            body = encode(caption_to_dict(caption))
+            if not tx.ingest.insert_input(
+                    delivery_id, session_id, generation, body,
+                    now_ns=int(moment * 1_000_000_000)):
+                return False
+            tx.ingest.upsert_context(session_id, caption.sentence_key, body, generation)
+            tx.sessions.bump_generation(session_id, generation)
         return True
 
     @_locked
     def context_rows(self, session_id, *, limit):
-        return [dict(row) for row in self._db.execute(
-            'SELECT * FROM context WHERE session_id=? ORDER BY generation DESC LIMIT ?',
-            (session_id, limit))]
+        return self.ingest.context_rows(session_id, limit=limit)
 
     @_locked
     def context_count(self, session_id):
-        return self._db.execute(
-            'SELECT count(*) FROM context WHERE session_id=?', (session_id,)).fetchone()[0]
+        return self.ingest.context_count(session_id)
 
     @_locked
     def session_transcript(self, session_id):
         """Admin face (CONTRACT_ADVISOR_API §9.6): merged human caption +
         LLM reply timeline, oldest first; time is unix seconds or None."""
         records = []
-        for row in self._db.execute(
-                'SELECT body FROM context WHERE session_id=? ORDER BY generation',
-                (session_id,)):
-            caption = caption_from_json(row['body'])
+        for body in self.ingest.transcript_context(session_id):
+            caption = caption_from_json(body)
             stamp = (epoch_ns(caption.end_time, numeric_milliseconds=True)
                      or epoch_ns(caption.event_time, numeric_milliseconds=True)
                      or epoch_ns(caption.received_at))
@@ -981,9 +942,7 @@ class SessionStore:
                             'time': stamp / 1e9 if stamp is not None else None,
                             'speaker': caption.speaker_name or caption.speaker_id,
                             'text': caption.text})
-        for row in self._db.execute(
-                "SELECT content,created_ns FROM outbox WHERE session_id=? "
-                "AND kind='reply' AND channel='local' ORDER BY created_ns", (session_id,)):
+        for row in self.ingest.transcript_replies(session_id):
             records.append({'type': 'llm', 'time': row['created_ns'] / 1e9,
                             'speaker': 'LLM', 'text': row['content']})
         records.sort(key=lambda record: (record['time'] is None, record['time'] or 0.0))
@@ -992,16 +951,12 @@ class SessionStore:
 
     @_locked
     def context_row(self, session_id, sentence_key):
-        row = self._db.execute(
-            'SELECT body,suppressed FROM context WHERE session_id=? AND sentence_key=?',
-            (session_id, sentence_key)).fetchone()
-        return dict(row) if row else None
+        return self.ingest.context_row(session_id, sentence_key)
 
     @_locked
     def materials(self, session_id):
-        row = self._db.execute(
-            'SELECT body FROM session_materials WHERE session_id=?', (session_id,)).fetchone()
-        return decode_mapping(row['body']) if row else None
+        raw = self.ingest.material(session_id)
+        return decode_mapping(raw) if raw else None
 
     # -- owner notices ---------------------------------------------------------
 
@@ -1324,9 +1279,7 @@ class SessionStore:
             content = f'{label}的订阅已被会议负责人取消，之后不会再收到回答。'
         else:
             content = f'你订阅{label}的申请已过期。如仍需要，请重新申请。'
-        tx.connection.execute(
-            "UPDATE bot_notifications SET state='cancelled' WHERE event_id=? AND state='pending'",
-            (f'subscription:{number}:requested',))
+        tx.control.cancel_notification(f'subscription:{number}:requested')
         emit(tx, 'subscription.' + state, [row['subscriber_open_id']],
              {'text':content,'request_no':number,'session_id':row['session_id'],
               'title':meeting['title'],'meeting_no':meeting['meeting_no']},
@@ -1483,9 +1436,7 @@ class SessionStore:
                                                                 session['owner_open_id']))
                 keep.discard(row['subscriber_open_id'])
                 tx.outbox.cancel_pending_recipients(row['session_id'], keep)
-                tx.connection.execute(
-                    "UPDATE bot_notifications SET state='cancelled' WHERE event_id=? AND state='pending'",
-                    (f'subscription:{request_no}:approved',))
+                tx.control.cancel_notification(f'subscription:{request_no}:approved')
                 if caller_is_owner:
                     self._subscription_notice(tx, row, session, target, moment)
             record_effect(tx, operation_id, {'request_no':request_no,'state':settled['state']})
