@@ -816,8 +816,9 @@ class SessionStore:
                      updated_ns=excluded.updated_ns, updated_by=excluded.updated_by''',
                 (login_name, open_id, 1 if enabled else 0,
                  int(moment * 1_000_000_000), updated_by))
-        row = self._db.execute('SELECT * FROM supervisor_grants WHERE login_name=?',
-                              (login_name,)).fetchone()
+            row = tx.connection.execute(
+                'SELECT * FROM supervisor_grants WHERE login_name=?',
+                (login_name,)).fetchone()
         return dict(row)
 
     # -- runtime config (CONTRACT_ADVISOR_API §9.5) ---------------------------
@@ -937,6 +938,7 @@ class SessionStore:
             "SELECT source FROM sources WHERE session_id=? AND state='live'",
             (session_id,))]
 
+    @_locked
     def source_row(self, session_id, source):
         row = self._db.execute(
             'SELECT * FROM sources WHERE session_id=? AND source=?', (session_id, source)).fetchone()
@@ -1561,6 +1563,7 @@ class SessionStore:
                  'meeting_no': row['meeting_no'], 'title': row['title'],
                  'state': row['state']} for row in rows]
 
+    @_locked
     def subscriptions_for(self, session_id):
         return [dict(row) for row in self._db.execute(
             'SELECT request_no,subscriber_open_id,state FROM subscriptions '
