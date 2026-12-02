@@ -21,9 +21,11 @@ from .models import (Caption, MaterialState, SourceState,
                      caption_from_json, caption_to_dict, digest, epoch_ns)
 from .persistence import (DEFAULT_DRAIN_DEADLINE_S, SCHEMA, SCHEMA_VERSION,
                           SESSION_PHASES, SESSION_TRANSITIONS,
-                          ControlRepository, IdempotencyRepository,
-                          IngestRepository, UnitOfWork, decode_mapping, encode,
-                          meeting_instance_key)
+                          ClaimsRepository, ControlRepository, IdempotencyRepository,
+                          IngestRepository, JobRepository, ReplyOutboxRepository,
+                          SessionRepository, SubscriptionRepository, UnitOfWork,
+                          decode_mapping, encode, meeting_instance_key,
+                          payload_bytes)
 from .snapshot import SnapshotBuilder, is_reply_evidence_caption
 from .decision import DecisionApplier
 from .sqlite import SQLiteDatabase
@@ -296,6 +298,10 @@ def _locked(method):
     return wrapper
 
 
+def _noop_fault(_stage) -> None:
+    return None
+
+
 class SessionStore:
     def __init__(self, path: Path, *, max_database_bytes=150_000_000,
                  max_payload_bytes=100_000_000):
@@ -309,6 +315,11 @@ class SessionStore:
         self.idempotency = IdempotencyRepository(self._db)
         self.control = ControlRepository(self._db)
         self.ingest = IngestRepository(self._db)
+        self.sessions = SessionRepository(self._db, _noop_fault)
+        self.jobs = JobRepository(self._db, _noop_fault)
+        self.outbox = ReplyOutboxRepository(self._db, _noop_fault)
+        self.subscriptions = SubscriptionRepository(self._db, _noop_fault)
+        self.claims = ClaimsRepository(self._db)
         try:
             upgrade_schema(database)
             require_schema(self._db)
@@ -333,12 +344,7 @@ class SessionStore:
 
     @_locked
     def payload_bytes(self):
-        return sum(self._db.execute(
-            f'SELECT COALESCE(SUM(length(CAST({column} AS BLOB))),0) FROM {table}').fetchone()[0]
-            for table, column in (('inputs', 'body'), ('context', 'body'),
-                                  ('jobs', 'snapshot'), ('jobs', 'result'),
-                                  ('outbox', 'content'), ('outbox', 'evidence'),
-                                  ('session_materials', 'body')))
+        return payload_bytes(self._db)
 
     def unit_of_work(self, *, fault=None) -> UnitOfWork:
         return UnitOfWork(self._db, capacity_check=self._check_capacity, fault=fault,
@@ -452,10 +458,9 @@ class SessionStore:
 
     @_locked
     def session(self, session_id):
-        row = self._db.execute('SELECT * FROM sessions WHERE session_id=?', (session_id,)).fetchone()
-        if row is None:
+        value = self.sessions.get(session_id)
+        if value is None:
             return None
-        value = dict(row)
         value.pop('stream_token', None)  # token never leaves the store by accident
         return value
 
@@ -467,55 +472,35 @@ class SessionStore:
 
     @_locked
     def session_token(self, session_id):
-        row = self._db.execute(
-            'SELECT stream_token,phase FROM sessions WHERE session_id=?', (session_id,)).fetchone()
-        return dict(row) if row else None
+        return self.sessions.token(session_id)
 
     @_locked
     def list_sessions(self, owner_open_id=None):
-        query = ("SELECT * FROM sessions WHERE phase IN ('running','paused','draining')"
-                 " ORDER BY started_at DESC")
-        params = ()
-        if owner_open_id is not None:
-            query = query.replace('WHERE phase', 'WHERE owner_open_id=? AND phase')
-            params = (owner_open_id,)
-        return [dict(row) for row in self._db.execute(query, params)]
+        return self.sessions.list_active(owner_open_id)
 
     @_locked
     def claimed_session_title(self, open_id):
-        row = self._db.execute(
-            'SELECT s.title FROM session_claims c JOIN sessions s ON s.session_id=c.session_id '
-            'WHERE c.user_open_id=? AND c.active=1 LIMIT 1', (open_id,)).fetchone()
-        return row['title'] if row else None
+        return self.sessions.claimed_title(open_id)
 
     @_locked
     def list_sessions_all(self, limit=500):
         """Admin face (CONTRACT_ADVISOR_API §9): every owner, every phase."""
-        rows = self._db.execute(
-            'SELECT * FROM sessions ORDER BY started_at DESC LIMIT ?', (limit,))
-        return [dict(row) for row in rows]
+        return self.sessions.list_all(limit)
 
     @_locked
     def find_active_session(self, owner_open_id, meeting_no, *,
                             phases=('running', 'paused')):
         """Reuse shortcut: the owner's newest non-ended session for a meeting."""
-        placeholders = ','.join('?' * len(phases))
-        row = self._db.execute(
-            f'SELECT * FROM sessions WHERE owner_open_id=? AND meeting_no=? '
-            f"AND phase IN ({placeholders}) ORDER BY started_at DESC LIMIT 1",
-            (owner_open_id, meeting_no, *phases)).fetchone()
-        if row is None:
+        value = self.sessions.find_active(owner_open_id, meeting_no, phases)
+        if value is None:
             return None
-        value = dict(row)
         value.pop('stream_token', None)
         return value
 
     @_locked
     def recoverable_sessions(self):
         """Restart recovery: sessions whose supervisor loop must be resumed."""
-        return [dict(row) for row in self._db.execute(
-            "SELECT session_id,phase FROM sessions "
-            "WHERE phase IN ('running','paused','draining')")]
+        return self.sessions.recoverable()
 
     # -- identity directory (CONTRACT_ADVISOR_API §9.1) -----------------------
     # Implemented by IdentityStore; these keep the facade surface stable.
@@ -537,10 +522,7 @@ class SessionStore:
     @_locked
     def all_subscriptions(self, limit=2000):
         """Admin face: every subscription row, newest request_no first."""
-        rows = self._db.execute(
-            'SELECT request_no,session_id,subscriber_open_id,state FROM subscriptions '
-            'ORDER BY request_no DESC LIMIT ?', (limit,))
-        return [dict(row) for row in rows]
+        return self.subscriptions.all(limit)
 
     def set_phase(self, session_id, phase, *, now=None, drain_deadline_at=...,
                   reason='manual'):
@@ -685,25 +667,17 @@ class SessionStore:
     @_locked
     def active_sessions_by_meeting_no(self, meeting_no):
         """S3 目标解析：同号全部 running/paused 会话（>1 个时上层报 meeting_ambiguous）。"""
-        rows = self._db.execute(
-            "SELECT * FROM sessions WHERE meeting_no=? AND phase IN ('running','paused') "
-            'ORDER BY started_at DESC', (meeting_no,)).fetchall()
-        return [dict(row) for row in rows]
+        return self.sessions.by_meeting_no(meeting_no)
 
     # -- session claims (STATE_MACHINES v2 §0) ------------------------------
 
     @_locked
     def active_claim(self, user_open_id):
-        row = self._db.execute(
-            'SELECT * FROM session_claims WHERE user_open_id=? AND active=1',
-            (user_open_id,)).fetchone()
-        return dict(row) if row else None
+        return self.claims.active_for(user_open_id)
 
     @_locked
     def claims_for_session(self, session_id):
-        return [dict(row) for row in self._db.execute(
-            'SELECT * FROM session_claims WHERE session_id=? ORDER BY created_ns',
-            (session_id,))]
+        return self.claims.for_session(session_id)
 
     def release_claim(self, user_open_id, session_id, *, now=None):
         """Free one claim row (subscription closure path); idempotent."""
@@ -922,17 +896,11 @@ class SessionStore:
 
     @_locked
     def pending_reply_row(self, session_id):
-        row = self._db.execute(
-            "SELECT * FROM outbox WHERE session_id=? AND kind='reply' AND state='pending' "
-            "AND channel='im' ORDER BY created_ns DESC LIMIT 1", (session_id,)).fetchone()
-        return dict(row) if row else None
+        return self.outbox.pending_reply_row(session_id)
 
     @_locked
     def recent_reply_rows(self, session_id, *, limit):
-        return [dict(row) for row in self._db.execute(
-            "SELECT content,state FROM outbox WHERE session_id=? "
-            "AND state IN ('sent','uncertain') GROUP BY answer_uuid "
-            'ORDER BY created_ns DESC LIMIT ?', (session_id, limit))]
+        return self.outbox.recent_reply_rows(session_id, limit=limit)
 
     @_locked
     def prepare_job(self, session_id, settings, role_version, *, now):
@@ -967,8 +935,7 @@ class SessionStore:
                 role_version=role_version, created_ns=int(now * 1_000_000_000),
                 context_version=current['material_version'])
             tx.jobs.replace_pending_snapshot(job_id, encode(snapshot))
-        row = self._db.execute('SELECT * FROM jobs WHERE job_id=?', (job_id,)).fetchone()
-        return dict(row) if row else None
+        return self.jobs.get(job_id)
 
     def finish_job(self, job, decision, *, now=None, settings=None):
         return DecisionApplier(self).apply(job, decision, now=now, settings=settings)
@@ -1001,16 +968,12 @@ class SessionStore:
         """Persist the merged gateway + advisor observation for one task."""
         if not isinstance(timings, dict) or not timings:
             return
-        self._db.execute('UPDATE jobs SET timings=? WHERE job_id=?',
-                        (json.dumps(timings, ensure_ascii=False), job_id))
+        self.jobs.record_timings(job_id, json.dumps(timings, ensure_ascii=False))
 
     @_locked
     def session_job_timings(self, session_id):
-        rows = self._db.execute(
-            'SELECT job_id,generation,state,created_ns,timings FROM jobs '
-            'WHERE session_id=? ORDER BY created_ns', (session_id,)).fetchall()
         jobs = []
-        for row in rows:
+        for row in self.jobs.timings_rows(session_id):
             try:
                 timings = json.loads(row['timings']) if row['timings'] else None
             except ValueError:
@@ -1027,15 +990,11 @@ class SessionStore:
 
     @_locked
     def inflight_jobs(self, session_id):
-        return self._db.execute(
-            "SELECT count(*) FROM jobs WHERE session_id=? AND state IN ('pending','running')",
-            (session_id,)).fetchone()[0]
+        return self.jobs.count_inflight(session_id)
 
     @_locked
     def job_state(self, job_id):
-        row = self._db.execute(
-            'SELECT state FROM jobs WHERE job_id=?', (job_id,)).fetchone()
-        return row['state'] if row is not None else None
+        return self.jobs.state(job_id)
 
     # -- outbox transport surface -------------------------------------------
 
@@ -1068,25 +1027,12 @@ class SessionStore:
     @_locked
     def next_reply(self, session_id, *, now):
         session = self.require_session(session_id)
-        row = self._db.execute(
-            '''SELECT * FROM outbox AS candidate
-               WHERE session_id=? AND kind='reply' AND channel='im' AND state='pending'
-                 AND (? >= ? OR EXISTS(
-                     SELECT 1 FROM outbox AS prior WHERE prior.answer_uuid=candidate.answer_uuid
-                     AND prior.channel='im'
-                     AND prior.state IN ('sent','uncertain','rejected')))
-               ORDER BY created_ns LIMIT 1''',
-            (session_id, now, session['cooldown_until'])).fetchone()
-        return dict(row) if row else None
+        return self.outbox.next_reply(session_id, now=now,
+                                      cooldown_until=session['cooldown_until'])
 
     @_locked
     def pending_im_rows(self, *, limit=10):
-        return [dict(row) for row in self._db.execute(
-            "SELECT o.uuid,o.session_id,o.kind,o.content,o.channel,o.recipient_id,"
-            "o.created_ns,0 AS attempts,s.title,s.meeting_no FROM outbox o "
-            'JOIN sessions s ON s.session_id=o.session_id '
-            "WHERE o.kind IN ('reply','subscription_notice') AND o.channel='im' "
-            "AND o.state='pending' ORDER BY o.created_ns LIMIT ?", (limit,))]
+        return self.outbox.pending_im_rows(limit=limit)
 
     def mark_sending(self, message_uuid):
         with self.unit_of_work() as tx:
@@ -1134,8 +1080,7 @@ class SessionStore:
 
     @_locked
     def reply_statistics(self, session_id):
-        counts = {r['state']: r['n'] for r in self._db.execute(
-            'SELECT state,count(*) n FROM outbox WHERE session_id=? GROUP BY state', (session_id,))}
+        counts = self.outbox.statistics(session_id)
         return {'pending_replies': counts.get('pending', 0),
                 'uncertain_replies': counts.get('uncertain', 0) + counts.get('sending', 0),
                 'rejected_replies': counts.get('rejected', 0)}
@@ -1155,18 +1100,13 @@ class SessionStore:
             return False
         if self.inflight_jobs(session_id):
             return False
-        pending = self._db.execute(
-            "SELECT 1 FROM outbox WHERE session_id=? AND kind='reply' AND state IN ('pending','sending') "
-            'LIMIT 1', (session_id,)).fetchone()
-        return pending is None
+        return not self.outbox.has_unresolved(session_id)
 
     # -- subscriptions ------------------------------------------------------
 
     @_locked
     def subscription_state(self, request_no):
-        row = self._db.execute(
-            'SELECT state FROM subscriptions WHERE request_no=?', (request_no,)).fetchone()
-        return row['state'] if row is not None else None
+        return self.subscriptions.state(request_no)
 
     @staticmethod
     def _subscription_notice(tx, row, meeting, state, moment):
@@ -1320,33 +1260,21 @@ class SessionStore:
 
     @_locked
     def subscriptions_for_subscriber(self, subscriber_open_id):
-        rows = self._db.execute(
-            'SELECT s.request_no, s.session_id, s.state, e.meeting_no, e.title '
-            'FROM subscriptions s JOIN sessions e ON e.session_id = s.session_id '
-            'WHERE s.subscriber_open_id=? ORDER BY s.request_no DESC',
-            (subscriber_open_id,)).fetchall()
-        return [{'request_no': row['request_no'], 'session_id': row['session_id'],
-                 'meeting_no': row['meeting_no'], 'title': row['title'],
-                 'state': row['state']} for row in rows]
+        return self.subscriptions.for_subscriber(subscriber_open_id)
 
     @_locked
     def subscriptions_for(self, session_id):
-        return [dict(row) for row in self._db.execute(
-            'SELECT request_no,subscriber_open_id,state FROM subscriptions '
-            'WHERE session_id=? ORDER BY request_no', (session_id,))]
+        return self.subscriptions.for_session(session_id)
 
     @_locked
     def status(self, session_id, *, now=None):
         session = self.require_session(session_id)
         now = time.time() if now is None else now
         pending = max(0, session['generation'] - session['decided_generation'])
-        running = self._db.execute(
-            "SELECT 1 FROM jobs WHERE session_id=? AND state='running' LIMIT 1",
-            (session_id,)).fetchone()
-        state = ('running' if running else 'backoff' if pending and session['retry_at'] > now
+        state = ('running' if self.jobs.has_running(session_id)
+                 else 'backoff' if pending and session['retry_at'] > now
                  else 'waiting' if pending else 'idle')
-        sources = [dict(row) for row in self._db.execute(
-            'SELECT source,state,acked_sequence FROM sources WHERE session_id=?', (session_id,))]
+        sources = self.ingest.status_rows(session_id)
         return {'session_id': session_id, 'phase': session['phase'],
                 'owner_open_id': session['owner_open_id'],
                 'meeting_no': session['meeting_no'], 'title': session['title'],

@@ -139,6 +139,16 @@ def decode_mapping(raw):
 FaultHook = Callable[[str], None]
 
 
+def payload_bytes(connection: sqlite3.Connection) -> int:
+    return sum(connection.execute(
+        f'SELECT COALESCE(SUM(length(CAST({column} AS BLOB))),0) FROM {table}'
+    ).fetchone()[0]
+        for table, column in (('inputs', 'body'), ('context', 'body'),
+                              ('jobs', 'snapshot'), ('jobs', 'result'),
+                              ('outbox', 'content'), ('outbox', 'evidence'),
+                              ('session_materials', 'body')))
+
+
 class JobRepository:
     def __init__(self, connection: sqlite3.Connection, checkpoint: FaultHook):
         self.connection = connection
@@ -231,6 +241,30 @@ class JobRepository:
         self.connection.execute(
             "UPDATE jobs SET state='abandoned' "
             "WHERE job_id=? AND state IN ('pending','running')", (job_id,))
+
+    def get(self, job_id: str) -> dict | None:
+        row = self.connection.execute(
+            'SELECT * FROM jobs WHERE job_id=?', (job_id,)).fetchone()
+        return dict(row) if row else None
+
+    def record_timings(self, job_id: str, raw: str) -> None:
+        self.connection.execute('UPDATE jobs SET timings=? WHERE job_id=?', (raw, job_id))
+
+    def timings_rows(self, session_id: str) -> list[dict]:
+        return [dict(row) for row in self.connection.execute(
+            'SELECT job_id,generation,state,created_ns,timings FROM jobs '
+            'WHERE session_id=? ORDER BY created_ns', (session_id,))]
+
+    def state(self, job_id: str) -> str | None:
+        row = self.connection.execute(
+            'SELECT state FROM jobs WHERE job_id=?', (job_id,)).fetchone()
+        return row['state'] if row else None
+
+    def has_running(self, session_id: str) -> bool:
+        row = self.connection.execute(
+            "SELECT 1 FROM jobs WHERE session_id=? AND state='running' LIMIT 1",
+            (session_id,)).fetchone()
+        return row is not None
 
 
 class SessionRepository:
@@ -415,6 +449,55 @@ class SessionRepository:
             (session_id,)).fetchone()
         return dict(row) if row else None
 
+    def get(self, session_id: str) -> dict | None:
+        row = self.connection.execute(
+            'SELECT * FROM sessions WHERE session_id=?', (session_id,)).fetchone()
+        return dict(row) if row else None
+
+    def token(self, session_id: str) -> dict | None:
+        row = self.connection.execute(
+            'SELECT stream_token,phase FROM sessions WHERE session_id=?',
+            (session_id,)).fetchone()
+        return dict(row) if row else None
+
+    def list_active(self, owner_open_id: str | None = None) -> list[dict]:
+        query = ("SELECT * FROM sessions WHERE phase IN ('running','paused','draining')"
+                 ' ORDER BY started_at DESC')
+        params: tuple = ()
+        if owner_open_id is not None:
+            query = query.replace('WHERE phase', 'WHERE owner_open_id=? AND phase')
+            params = (owner_open_id,)
+        return [dict(row) for row in self.connection.execute(query, params)]
+
+    def claimed_title(self, open_id: str) -> str | None:
+        row = self.connection.execute(
+            'SELECT s.title FROM session_claims c JOIN sessions s ON s.session_id=c.session_id '
+            'WHERE c.user_open_id=? AND c.active=1 LIMIT 1', (open_id,)).fetchone()
+        return row['title'] if row else None
+
+    def list_all(self, limit: int) -> list[dict]:
+        return [dict(row) for row in self.connection.execute(
+            'SELECT * FROM sessions ORDER BY started_at DESC LIMIT ?', (limit,))]
+
+    def find_active(self, owner_open_id: str, meeting_no: str,
+                    phases: tuple[str, ...]) -> dict | None:
+        placeholders = ','.join('?' * len(phases))
+        row = self.connection.execute(
+            f'SELECT * FROM sessions WHERE owner_open_id=? AND meeting_no=? '
+            f'AND phase IN ({placeholders}) ORDER BY started_at DESC LIMIT 1',
+            (owner_open_id, meeting_no, *phases)).fetchone()
+        return dict(row) if row else None
+
+    def recoverable(self) -> list[dict]:
+        return [dict(row) for row in self.connection.execute(
+            'SELECT session_id,phase FROM sessions '
+            "WHERE phase IN ('running','paused','draining')")]
+
+    def by_meeting_no(self, meeting_no: str) -> list[dict]:
+        return [dict(row) for row in self.connection.execute(
+            "SELECT * FROM sessions WHERE meeting_no=? AND phase IN ('running','paused') "
+            'ORDER BY started_at DESC', (meeting_no,))]
+
 
 class ReplyOutboxRepository:
     def __init__(self, connection: sqlite3.Connection, checkpoint: FaultHook):
@@ -567,6 +650,51 @@ class ReplyOutboxRepository:
             'AND delivery_deadline_at IS NOT NULL AND delivery_deadline_at<=?',
             (session_id, now)).rowcount
 
+    def pending_reply_row(self, session_id: str) -> dict | None:
+        row = self.connection.execute(
+            "SELECT * FROM outbox WHERE session_id=? AND kind='reply' AND state='pending' "
+            "AND channel='im' ORDER BY created_ns DESC LIMIT 1", (session_id,)).fetchone()
+        return dict(row) if row else None
+
+    def recent_reply_rows(self, session_id: str, *, limit: int) -> list[dict]:
+        return [dict(row) for row in self.connection.execute(
+            "SELECT content,state FROM outbox WHERE session_id=? "
+            "AND state IN ('sent','uncertain') GROUP BY answer_uuid "
+            'ORDER BY created_ns DESC LIMIT ?', (session_id, limit))]
+
+    def next_reply(self, session_id: str, *, now: float,
+                   cooldown_until: float) -> dict | None:
+        row = self.connection.execute(
+            '''SELECT * FROM outbox AS candidate
+               WHERE session_id=? AND kind='reply' AND channel='im' AND state='pending'
+                 AND (? >= ? OR EXISTS(
+                     SELECT 1 FROM outbox AS prior WHERE prior.answer_uuid=candidate.answer_uuid
+                     AND prior.channel='im'
+                     AND prior.state IN ('sent','uncertain','rejected')))
+               ORDER BY created_ns LIMIT 1''',
+            (session_id, now, cooldown_until)).fetchone()
+        return dict(row) if row else None
+
+    def pending_im_rows(self, *, limit: int) -> list[dict]:
+        return [dict(row) for row in self.connection.execute(
+            'SELECT o.uuid,o.session_id,o.kind,o.content,o.channel,o.recipient_id,'
+            'o.created_ns,0 AS attempts,s.title,s.meeting_no FROM outbox o '
+            'JOIN sessions s ON s.session_id=o.session_id '
+            "WHERE o.kind IN ('reply','subscription_notice') AND o.channel='im' "
+            "AND o.state='pending' ORDER BY o.created_ns LIMIT ?", (limit,))]
+
+    def statistics(self, session_id: str) -> dict:
+        return {row['state']: row['n'] for row in self.connection.execute(
+            'SELECT state,count(*) n FROM outbox WHERE session_id=? GROUP BY state',
+            (session_id,))}
+
+    def has_unresolved(self, session_id: str) -> bool:
+        row = self.connection.execute(
+            'SELECT 1 FROM outbox WHERE session_id=? AND kind=? '
+            "AND state IN ('pending','sending') LIMIT 1",
+            (session_id, 'reply')).fetchone()
+        return row is not None
+
 
 class SubscriptionRepository:
     def __init__(self, connection: sqlite3.Connection, checkpoint: FaultHook):
@@ -647,6 +775,31 @@ class SubscriptionRepository:
         return self.connection.execute(
             "UPDATE subscriptions SET state='expired',closed_by='system',decided_ns=? "
             "WHERE session_id=? AND state='requested'", (now_ns, session_id)).rowcount
+
+    def all(self, limit: int) -> list[dict]:
+        return [dict(row) for row in self.connection.execute(
+            'SELECT request_no,session_id,subscriber_open_id,state FROM subscriptions '
+            'ORDER BY request_no DESC LIMIT ?', (limit,))]
+
+    def state(self, request_no: int) -> str | None:
+        row = self.connection.execute(
+            'SELECT state FROM subscriptions WHERE request_no=?', (request_no,)).fetchone()
+        return row['state'] if row else None
+
+    def for_subscriber(self, subscriber_open_id: str) -> list[dict]:
+        return [{'request_no': row['request_no'], 'session_id': row['session_id'],
+                 'meeting_no': row['meeting_no'], 'title': row['title'],
+                 'state': row['state']}
+                for row in self.connection.execute(
+                    'SELECT s.request_no, s.session_id, s.state, e.meeting_no, e.title '
+                    'FROM subscriptions s JOIN sessions e ON e.session_id = s.session_id '
+                    'WHERE s.subscriber_open_id=? ORDER BY s.request_no DESC',
+                    (subscriber_open_id,))]
+
+    def for_session(self, session_id: str) -> list[dict]:
+        return [dict(row) for row in self.connection.execute(
+            'SELECT request_no,subscriber_open_id,state FROM subscriptions '
+            'WHERE session_id=? ORDER BY request_no', (session_id,))]
 
 
 class IdempotencyRepository:
@@ -745,6 +898,11 @@ class IngestRepository:
             "UPDATE sources SET state='lost' WHERE session_id=? AND state='live'",
             (session_id,))
 
+    def status_rows(self, session_id: str) -> list[dict]:
+        return [dict(row) for row in self.connection.execute(
+            'SELECT source,state,acked_sequence FROM sources WHERE session_id=?',
+            (session_id,))]
+
     def source_states(self, session_id: str) -> list[str]:
         return [row['state'] for row in self.connection.execute(
             'SELECT state FROM sources WHERE session_id=?', (session_id,))]
@@ -827,6 +985,11 @@ class ClaimsRepository:
         self.connection.execute(
             'UPDATE session_claims SET active=0,released_ns=? '
             'WHERE session_id=? AND active=1', (now_ns, session_id))
+
+    def for_session(self, session_id: str) -> list[dict]:
+        return [dict(row) for row in self.connection.execute(
+            'SELECT * FROM session_claims WHERE session_id=? ORDER BY created_ns',
+            (session_id,))]
 
 
 class IdentityRepository:
