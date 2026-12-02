@@ -394,9 +394,10 @@ class _Connection:
         last = message.get('last_sequence')
         if type(last) is not int or last != self.last_seq or last < self.acked:
             raise IngestError('bad_message', 'invalid last_sequence')
-        self.store.source_ack(self.session_id, self.source, last)
         # Keep receiving through the STT reader until the tail final and the
-        # `stopped` ack arrive; only then is the source really drained.
+        # `stopped` ack arrive; only then is the source really drained. Leave
+        # the durable cursor untouched on failure so a retrying recorder can
+        # replay the tail instead of silently dropping it.
         try:
             result = await self._sink().close()
         except Exception:
@@ -411,6 +412,7 @@ class _Connection:
                         self.session_id, self.source, result.reason)
             await self.fail('internal', 'source recognition shutdown failed')
             return
+        self.store.source_ack(self.session_id, self.source, last)
         self.store.mark_source_drained(self.session_id, self.source, last)
         LOG.info('ingest stream_end: session=%s source=%s last_sequence=%s frames=%s',
                  self.session_id, self.source, last, self.frames)
