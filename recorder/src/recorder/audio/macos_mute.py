@@ -56,13 +56,15 @@ class MacFeishuMuteDetector:
         with self._lock:
             if not in_meeting:
                 muted = None
-            key = (muted, source)
             if muted is None:
                 self._pending, self._count = None, 0
                 known = False
             else:
-                self._count = self._count + 1 if key == self._pending else 1
-                self._pending = key
+                # Confirm on the mute value alone; a stable reading may come
+                # from a different UI source without meaning the gate should
+                # close and reopen.
+                self._count = self._count + 1 if muted == self._pending else 1
+                self._pending = muted
                 known = self._count >= 2
             self._state = {'muted': muted if known else None, 'known': known,
                            'source': source, 'detail': detail if known or muted is None else '等待状态确认',

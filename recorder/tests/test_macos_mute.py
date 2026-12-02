@@ -27,6 +27,18 @@ class MacMuteDetectorTests(unittest.TestCase):
         self.assertEqual((detector.get_state()['known'], detector.get_state()['muted']),
                          (True, True))
 
+    def test_source_change_keeps_confirmed_mute_value(self):
+        detector = self.detector
+        detector.apply(False, 'meeting_button', '关闭麦克风', True)
+        detector.apply(False, 'meeting_button', '关闭麦克风', True)
+        self.assertEqual((detector.get_state()['known'], detector.get_state()['muted']),
+                         (True, False))
+        detector.apply(False, 'toolbar', '关闭麦克风', True)
+        self.assertEqual((detector.get_state()['known'], detector.get_state()['muted']),
+                         (True, False))
+        detector.apply(True, 'toolbar', '打开麦克风', True)
+        self.assertFalse(detector.get_state()['known'])
+
     def test_unknown_resets_confirmation_and_stale_closes_gate(self):
         detector = self.detector
         detector.apply(False, 'meeting_button', '关闭麦克风', True)

@@ -169,16 +169,18 @@ class FeishuMuteDetector:
     def apply(self, muted, source, detail, in_meeting):
         now = self.clock()
         with self._lock:
-            key = (muted, source)
             if muted is None:
                 self._pending, self._count = None, 0
                 self._state = dict(muted=None, known=False, source=source,
                                    detail=detail, in_meeting=in_meeting, updated_at=now)
                 return
-            if key == self._pending:
+            # Confirm on the mute value alone: the UI source may move between
+            # the floating toolbar and the participant view while the value is
+            # unchanged, and that must not close the gate for a poll.
+            if muted == self._pending:
                 self._count += 1
             else:
-                self._pending, self._count = key, 1
+                self._pending, self._count = muted, 1
             # A new raw signal immediately closes the gate until confirmed.
             if self._count < 2:
                 self._state = dict(muted=None, known=False, source=source,

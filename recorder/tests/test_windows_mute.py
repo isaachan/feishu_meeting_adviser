@@ -25,6 +25,18 @@ class WindowsMuteTests(unittest.TestCase):
         detector.apply(None, 'unknown', '', True)
         self.assertFalse(detector.get_state()['known'])
 
+    def test_source_change_keeps_confirmed_mute_value(self):
+        now = [10.0]
+        detector = FeishuMuteDetector(clock=lambda: now[0])
+        detector.apply(False, 'floating_toolbar', '', True)
+        detector.apply(False, 'floating_toolbar', '', True)
+        self.assertIs(detector.get_state()['muted'], False)
+        detector.apply(False, 'participant_view', '', True)
+        self.assertTrue(detector.get_state()['known'])
+        self.assertIs(detector.get_state()['muted'], False)
+        detector.apply(True, 'participant_view', '', True)
+        self.assertFalse(detector.get_state()['known'])
+
     def test_stalled_detector_is_unknown(self):
         now = [10.0]
         detector = FeishuMuteDetector(clock=lambda: now[0], stale_after=2)
