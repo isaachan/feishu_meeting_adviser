@@ -861,7 +861,7 @@ class AdvisorApi:
 
 def build_api_server(api: AdvisorApi, host='127.0.0.1', port=8380):
     class Handler(BaseHTTPRequestHandler):
-        def log_message(self, *args):
+        def log_message(self, format, *args):
             pass
 
         def _reply(self, status, payload):
@@ -1048,7 +1048,7 @@ def build_api_server(api: AdvisorApi, host='127.0.0.1', port=8380):
     class Server(ThreadingHTTPServer):
         daemon_threads = True
 
-        def handle_error(self, *args):
+        def handle_error(self, request, client_address):
             pass
 
     return Server((host, port), Handler)
