@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "recorder"
-version = "0.1.0"
+version = "0.1.1"
 description = "Laptop capture agent: dual-source audio, stream-token WS uplink"
 requires-python = ">=3.11"
 dependencies = ["sounddevice>=0.5", "websockets>=17,<18"]
