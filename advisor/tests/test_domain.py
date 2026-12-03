@@ -4,6 +4,7 @@ outbox state machine, draining, ended late results) plus plan-C additions
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest import mock
 
 from advisor.decision import reply_identity_marker
 from advisor.errors import StateError, StorageError
@@ -455,6 +456,30 @@ class FanOutTests(Base):
         k3 = [r for r in self.rows(sid, channel='im', state='pending')
               if r['kind'] == 'reply']
         self.assertEqual([r['recipient_id'] for r in k3], ['ou_A'])
+
+
+class CapacityTests(Base):
+    def test_payload_scan_is_sampled_within_recheck_window(self):
+        scans = []
+
+        def fake_payload_bytes(connection):
+            scans.append(connection)
+            return 0
+
+        with mock.patch('advisor.store.payload_bytes', side_effect=fake_payload_bytes), \
+                mock.patch('advisor.store.CAPACITY_RECHECK_S', 3600.0):
+            sid = self.create()['session_id']
+            for index in range(5):
+                self.ingest(sid, f'k{index}', f'内容{index}')
+        self.assertEqual(len(scans), 1)
+
+    def test_capacity_limit_enforced_on_recheck(self):
+        sid = self.create()['session_id']
+        self.store.max_payload_bytes = 10
+        self.store._payload_cache = None  # force the next commit to re-scan
+        with self.assertRaises(StorageError):
+            self.store.ingest_caption(sid, make_caption(sid, 'big', '内容' * 100),
+                                      now=self.now)
 
 
 class ReplyIdentityTests(unittest.TestCase):

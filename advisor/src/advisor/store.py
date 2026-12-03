@@ -33,6 +33,12 @@ from .sqlite import SQLiteDatabase
 
 _TABLE_NAME = re.compile(r'CREATE TABLE (?:IF NOT EXISTS )?([^\s(]+)')
 
+# The payload footprint is an O(history) SUM over seven content tables. Sample
+# it instead of scanning on every commit; bypass the cache near the soft cap
+# and rely on SQLite's max_page_count as the hard backstop in between.
+CAPACITY_RECHECK_S = 1.0
+CAPACITY_RECHECK_HEADROOM = 0.9
+
 
 def _schema_tables(statements) -> frozenset[str]:
     return frozenset(
@@ -308,6 +314,8 @@ class SessionStore:
                  max_payload_bytes=100_000_000):
         self.path = Path(path)
         self.max_payload_bytes = max_payload_bytes
+        self._payload_cache = None
+        self._payload_checked_at = 0.0
         self._lock = threading.RLock()
         database = SQLiteDatabase.open_current(self.path, max_database_bytes=max_database_bytes)
         self._db = database.connection
@@ -340,8 +348,28 @@ class SessionStore:
         self._db.close()
 
     def _check_capacity(self):
-        if self.payload_bytes() > self.max_payload_bytes:
+        if self._payload_total() > self.max_payload_bytes:
             raise StorageError('adviser content capacity exceeded')
+
+    def _payload_total(self):
+        """Cached payload footprint, re-scanned at most once per recheck window.
+
+        Called on every commit while the store lock is held. Content only grows
+        in v1, so a cached value is a safe (if briefly stale) lower bound; the
+        cache is bypassed near the soft cap so the limit stays tight, and
+        SQLite's ``max_page_count`` remains the hard backstop for any transient
+        overshoot between samples.
+        """
+        now = time.monotonic()
+        cached = self._payload_cache
+        if (cached is not None
+                and now - self._payload_checked_at < CAPACITY_RECHECK_S
+                and cached < self.max_payload_bytes * CAPACITY_RECHECK_HEADROOM):
+            return cached
+        total = payload_bytes(self._db)
+        self._payload_cache = total
+        self._payload_checked_at = now
+        return total
 
     @_locked
     def payload_bytes(self):
