@@ -194,6 +194,10 @@ admin-site 导出的 TXT（`admin-site/src/admin_site/static/index.html`）：
   - `index.html`：「运行」面板改为 ▶/⏸/⏹（内联 SVG）+ 进度条，删除独立的“开始重放”按钮。
   - 验收：`tests/test_runner.py` 用脚本化 ReplayRun 覆盖状态机；`test_web.py` 走真实 advisor 验证暂停/继续/停止；`test_frontend.py` 用 node 校验 `transportState()` 的按钮启停。
 
+- [x] **PS10 · 结果面板按 generation 合并**
+  - `index.html`：`groupByGeneration()` 把人类字幕与 jobs 按 `generation` 归并（遍历两者 generation 的并集），每个 generation 先字幕、后决策卡；LLM reply 不再单独成行（只在决策卡 `reply` 里）；`abandoned` 的 job 灰色虚线行常显并标明被哪一代覆盖；停止后未结束的 job 标“已中止”。
+  - 验收：`test_frontend.py` 用 node 校验归并顺序、LLM 行忽略、abandoned 覆盖目标、无 generation 排序。
+
 ## 11. 风险与已知边界
 
 - **NSDP catalog 按 session 冻结**：每个新 session 会后台跑一次 `noam nsdp info`（30–60s）；最早几条决策可能没有 catalog。与生产行为一致；后续可用缓存预置 catalog 行优化。

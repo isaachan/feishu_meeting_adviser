@@ -272,12 +272,7 @@ prompt-studio: http://<server-ip>:8765
    - ⏹ 停止：硬中止。立刻停掉该 run 的 advisor，结果面板停留在最后一份实时快照；不能续跑，只能 ▶ 重新开始。
    - 进度条：已发送/总字幕数；全部发出后显示“等待决策中…”。
    - 单次暂停不要超过 15 分钟：advisor 的 `idle_timeout_s`（900 秒）只认音频，超时会按空闲结束会话，之后继续或等待决策会失败。
-5. 右侧“结果”查看：
-   - 每条人类字幕对应的 decision / reply
-   - `jobs`、`complete`、`replies` 数量
-   - 每条 job 的 `control`、`reply`、snapshot 摘要
-   - material（description/documents/state/context_version）
-   - advisor 日志路径
+5. 右侧“结果”按 generation 合并展示会话与决策：每个 generation 一组，先列出这一代的人类字幕，紧跟它的决策卡（`control`、`reply`、snapshot 摘要）。LLM 回复只在决策卡的 `reply` 里出现，不单独成行；被更晚决策覆盖的 job 以灰色虚线行常显，并标明被哪一代覆盖；停止后仍未结束的 job 标为“已中止”。顶部统计 `jobs`、`complete`、`replies`、`gen`，下方是 material（description/documents/state/context_version）与 advisor 日志路径。
 6. “提示词”区域可在线编辑三个 prompt 文件；保存为原子写。
 7. 顶部可切换模型；切换会重启 gateway。
 
@@ -327,7 +322,7 @@ noam my-lark auth qr-login
 
 ## 8. 结果怎么读
 
-CLI `--json` 与 Web 结果都来自 advisor DB 的只读查询：
+CLI `--json` 与 Web 结果都来自 advisor DB 的只读查询。Web 结果面板把 `records`（人类字幕）和 `jobs` 按 `generation` 归并：字幕的 generation 是它入队时的计数，job 的 generation 是决策时的 session 计数，一个 job 可覆盖多条字幕（`fresh_input_keys` 标明它实际针对哪几条）。
 
 - `records`：本次 replay 的人类字幕与 `channel='local'` 的 LLM reply，按时间排序。
 - `jobs`：每次决策的 generation、state、role_version、decision、timings。

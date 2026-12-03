@@ -35,6 +35,25 @@ const runs = JSON.parse(process.env.RUNS);
 process.stdout.write(JSON.stringify(runs.map((run) => transportState(run))));
 """
 
+GROUP_SCRIPT = r"""
+const fs = require('fs');
+const html = fs.readFileSync(process.env.HTML_PATH, 'utf8');
+const start = html.indexOf('function groupByGeneration(result) {');
+if (start < 0) throw new Error('groupByGeneration not found');
+const end = html.indexOf('\n}', start) + 2;
+eval(html.slice(start, end) + '; globalThis.groupByGeneration = groupByGeneration;');
+process.stdout.write(JSON.stringify(groupByGeneration(JSON.parse(process.env.RESULT))));
+"""
+
+
+def run_node(script: str, **env_vars) -> str:
+    env = dict(os.environ, HTML_PATH=str(INDEX), **env_vars)
+    result = subprocess.run([NODE, '-e', script], capture_output=True,
+                            text=True, env=env, timeout=10)
+    if result.returncode != 0:
+        raise AssertionError(result.stderr)
+    return result.stdout
+
 
 @unittest.skipUnless(shutil.which('node'), 'node is required for front-end test')
 class FrontendApiUrlTests(unittest.TestCase):
@@ -68,12 +87,7 @@ class TransportStateTests(unittest.TestCase):
     """transportState() maps a /api/run snapshot onto the transport bar."""
 
     def view(self, **run) -> dict:
-        env = dict(os.environ, HTML_PATH=str(INDEX), RUNS=json.dumps([run]))
-        result = subprocess.run(
-            [NODE, '-e', TRANSPORT_SCRIPT],
-            capture_output=True, text=True, env=env, timeout=10)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        return json.loads(result.stdout)[0]
+        return json.loads(run_node(TRANSPORT_SCRIPT, RUNS=json.dumps([run])))[0]
 
     def buttons(self, **run):
         view = self.view(**run)
@@ -144,6 +158,78 @@ class TransportMarkupTests(unittest.TestCase):
         for action in ('pause', 'stop', 'resume'):
             self.assertIn(f"controlRun('{action}')", self.html)
         self.assertIn("'/api/run/start'", self.html)
+
+
+@unittest.skipUnless(shutil.which('node'), 'node is required for front-end test')
+class GroupByGenerationTests(unittest.TestCase):
+    """groupByGeneration() interleaves captions and decisions per generation."""
+
+    def group(self, records=(), jobs=()) -> list[dict]:
+        return json.loads(run_node(GROUP_SCRIPT, RESULT=json.dumps(
+            {'records': list(records), 'jobs': list(jobs)})))
+
+    def test_records_and_jobs_merge_on_the_generation_key(self):
+        groups = self.group(
+            records=[
+                {'type': 'human', 'generation': 1, 'text': 'a'},
+                {'type': 'llm', 'generation': 1, 'text': 'reply-1'},
+                {'type': 'human', 'generation': 2, 'text': 'b'},
+                {'type': 'human', 'generation': 3, 'text': 'c'},
+                {'type': 'llm', 'generation': 3, 'text': 'reply-3'},
+            ],
+            jobs=[
+                {'generation': 3, 'state': 'running'},
+                {'generation': 1, 'state': 'complete'},
+            ])
+        self.assertEqual([(g['generation'], [r['text'] for r in g['records']],
+                          [j['state'] for j in g['jobs']]) for g in groups],
+                         [(1, ['a'], ['complete']), (2, ['b'], []),
+                          (3, ['c'], ['running'])])
+
+    def test_llm_lines_are_dropped_in_favour_of_the_decision_card(self):
+        groups = self.group(
+            records=[{'type': 'llm', 'generation': 1, 'text': 'reply-1'}])
+        self.assertEqual(groups, [])
+        groups = self.group(records=[{'type': 'llm', 'generation': 1, 'text': 'r'}],
+                            jobs=[{'generation': 1, 'state': 'complete'}])
+        self.assertEqual([(g['records'], [j['state'] for j in g['jobs']])
+                          for g in groups], [([], ['complete'])])
+
+    def test_abandoned_job_points_at_the_next_decision(self):
+        groups = self.group(
+            records=[{'type': 'human', 'generation': n, 'text': str(n)}
+                     for n in (1, 2, 3, 4)],
+            jobs=[{'generation': 2, 'state': 'abandoned'},
+                  {'generation': 4, 'state': 'abandoned'},
+                  {'generation': 5, 'state': 'complete'}])
+        self.assertEqual([(g['generation'], g['supersededBy']) for g in groups],
+                         [(1, None), (2, 4), (3, None), (4, 5), (5, None)])
+        self.assertEqual([len(g['records']) for g in groups], [1, 1, 1, 1, 0])
+
+    def test_abandoned_job_without_a_later_decision_has_no_target(self):
+        groups = self.group(jobs=[{'generation': 1, 'state': 'abandoned'}])
+        self.assertEqual([(g['generation'], g['supersededBy']) for g in groups],
+                         [(1, None)])
+
+    def test_missing_generation_sorts_first(self):
+        groups = self.group(
+            records=[{'type': 'human', 'generation': 2, 'text': 'b'},
+                     {'type': 'human', 'text': 'no generation'}])
+        self.assertEqual([(g['generation'], [r['text'] for r in g['records']])
+                          for g in groups],
+                         [(None, ['no generation']), (2, ['b'])])
+
+    def test_empty_result(self):
+        self.assertEqual(self.group(), [])
+
+
+class ResultMarkupTests(unittest.TestCase):
+    def test_result_panel_renders_one_timeline(self):
+        html = INDEX.read_text(encoding='utf-8')
+        self.assertIn("el('h2', { text: '会话与决策' }), timeline", html)
+        self.assertNotIn("text: '记录' }), records", html)
+        self.assertNotIn("text: '决策' }), jobs", html)
+        self.assertIn("class: 'card abandoned'", html)
 
 
 class ThemeToggleTests(unittest.TestCase):

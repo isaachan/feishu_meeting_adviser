@@ -61,12 +61,15 @@
         padding:8px; max-height:360px; overflow:auto; }
   .record { border-top:1px solid var(--line); padding:6px 0; }
   .record:first-child { border-top:0; }
-  .gen { margin-left:6px; padding:0 6px; border:1px solid var(--line);
-         border-radius:99px; color:var(--muted); font-size:11px; }
+  .generation { border-top:1px solid var(--line); padding:6px 0; }
+  .generation:first-child { border-top:0; }
+  .generation .record { border-top:0; padding:2px 0; }
+  .gen-head { margin-bottom:2px; }
   .who { color:var(--accent); }
-  .who.llm { color:var(--good); }
   .card { border:1px solid var(--line); border-radius:4px; padding:8px;
           margin:8px 0; background:var(--sunken); }
+  .card.abandoned { color:var(--muted); border-style:dashed; padding:4px 8px;
+                    margin:4px 0 6px; }
   .stat { display:flex; gap:14px; flex-wrap:wrap; color:var(--muted); }
   code { color:var(--warn); }
 </style>
@@ -346,7 +349,7 @@ function renderRun(run) {
     el('span', { text: `run: ${run.run_id || '-'}` }),
     el('span', { text: `session: ${run.session_id || '-'}` }),
   );
-  if (run.result) renderResult(run.result, active);
+  if (run.result) renderResult(run.result, active, run.state === 'stopped');
   else renderEmptyResult(active);
 }
 
@@ -358,7 +361,67 @@ function renderEmptyResult(active) {
   }));
 }
 
-function renderResult(result, active) {
+function groupByGeneration(result) {
+  const groups = new Map();
+  const group = (key) => {
+    if (!groups.has(key)) {
+      groups.set(key, { generation: key, records: [], jobs: [], supersededBy: null });
+    }
+    return groups.get(key);
+  };
+  for (const record of result.records || []) {
+    if (record.type === 'human') group(record.generation ?? null).records.push(record);
+  }
+  const jobs = result.jobs || [];
+  for (const job of jobs) group(job.generation ?? null).jobs.push(job);
+  const keys = [...groups.keys()].sort((a, b) => {
+    if (a === null || b === null) return (b === null) - (a === null);
+    return a - b;
+  });
+  const list = keys.map((key) => groups.get(key));
+  for (const item of list) {
+    if (!item.jobs.some((job) => job.state === 'abandoned')) continue;
+    const later = jobs.filter((job) => job.generation > item.generation)
+      .map((job) => job.generation);
+    item.supersededBy = later.length ? Math.min(...later) : null;
+  }
+  return list;
+}
+
+function jobState(job, stopped) {
+  const unfinished = job.state === 'pending' || job.state === 'running';
+  return stopped && unfinished ? `${job.state} · 已中止` : job.state;
+}
+
+function renderGeneration(item, stopped) {
+  const title = item.generation === null
+    ? 'generation –' : `generation ${item.generation}`;
+  const block = el('div', { class: 'generation' },
+    el('div', { class: 'gen-head muted',
+                text: `── ${title} · ${item.records.length} 条字幕` }));
+  for (const record of item.records) {
+    block.append(el('div', { class: 'record' },
+      el('span', { class: 'who', text: `${record.speaker || '未识别'}: ` }),
+      el('span', { text: record.text })));
+  }
+  for (const job of item.jobs) {
+    if (job.state === 'abandoned') {
+      block.append(el('div', { class: 'card abandoned', text: '决策 · abandoned' +
+        (item.supersededBy == null ? '' : ` · 被 generation ${item.supersededBy} 的决策覆盖`) }));
+      continue;
+    }
+    const control = job.decision ? job.decision.control : '-';
+    const reply = job.decision ? job.decision.reply : '-';
+    block.append(el('div', { class: 'card' },
+      el('div', { class: 'muted', text: `决策 · ${jobState(job, stopped)} · ${job.role_version}` }),
+      el('div', { text: `control: ${control}` }),
+      el('div', { text: `reply: ${reply || '(无)'}` }),
+      el('div', { class: 'muted', text: jobSummary(job) })));
+  }
+  return block;
+}
+
+function renderResult(result, active, stopped) {
   const root = $('result');
   root.className = '';
   const complete = (result.jobs || []).filter((job) => job.state === 'complete');
@@ -368,7 +431,7 @@ function renderResult(result, active) {
     ? el('span', { text: `gen: ${sessionState.decided_generation}/${sessionState.generation}` })
     : null;
   const head = el('div', { class: 'stat' },
-    el('span', { text: active ? 'live' : 'final' }),
+    el('span', { text: active ? 'live' : stopped ? 'stopped' : 'final' }),
     el('span', { text: `jobs=${(result.jobs || []).length}` }),
     el('span', { text: `complete=${complete.length}` }),
     el('span', { text: `replies=${replies.length}` }),
@@ -376,36 +439,16 @@ function renderResult(result, active) {
     el('span', { text: `session=${result.session_id}` }),
     el('span', { text: `meeting=${result.meeting_no}` }),
   );
-  const records = el('div', {});
-  for (const record of result.records || []) {
-    const recordGen = record.generation != null
-      ? el('span', { class: 'gen', text: `g${record.generation}` })
-      : null;
-    records.append(el('div', { class: 'record' },
-      el('span', { class: record.type === 'llm' ? 'who llm' : 'who',
-                   text: `${record.speaker || '未识别'}: ` }),
-      el('span', { text: record.text }),
-      recordGen,
-    ));
-  }
-  const jobs = el('div', {});
-  for (const job of result.jobs || []) {
-    const control = job.decision ? job.decision.control : '-';
-    const reply = job.decision ? job.decision.reply : '-';
-    jobs.append(el('div', { class: 'card' },
-      el('div', { class: 'muted', text: `generation ${job.generation} · ${job.state} · ${job.role_version}` }),
-      el('div', { text: `control: ${control}` }),
-      el('div', { text: `reply: ${reply || '(无)'}` }),
-      el('div', { class: 'muted', text: jobSummary(job) }),
-    ));
+  const timeline = el('div', {});
+  for (const item of groupByGeneration(result)) {
+    timeline.append(renderGeneration(item, stopped));
   }
   const material = result.material
     ? el('pre', { text: JSON.stringify(result.material, null, 2) })
     : el('div', { class: 'muted', text: 'material: (无)' });
   root.replaceChildren(
     head,
-    el('h2', { text: '记录' }), records,
-    el('h2', { text: '决策' }), jobs,
+    el('h2', { text: '会话与决策' }), timeline,
     el('h2', { text: 'material' }), material,
     el('div', { class: 'muted', text: `advisor log: ${result.advisor_log || '-'}` }),
   );
