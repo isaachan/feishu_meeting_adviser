@@ -99,6 +99,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.check.outputs.version }}
         run: |
+          mapfile -t assets < <(find dist -type f \( -name '*.exe' -o -name '*.zip' \))
+          printf 'Uploading:\n'
+          printf '  %s\n' "${assets[@]}"
           gh release create "gui-v$VERSION" \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
@@ -107,4 +110,4 @@ jobs:
 
           - Windows x64: \`MeetingAdvisor-windows-x64-v$VERSION.exe\`
           - macOS Apple Silicon: \`MeetingAdvisor-macos-arm64-v$VERSION.zip\`" \
-            dist/*
+            "${assets[@]}"
