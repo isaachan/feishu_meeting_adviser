@@ -28,8 +28,7 @@ class S1MainChainTests(unittest.TestCase):
         bed, bus = self.bed, self.bed.bus
 
         # 1) instruction without credentials -> authorization link
-        ack, reply = bus.join_says(bed.service, 'ou_A', '入会 123456789')
-        self.assertIn('正在入会', ack)
+        _, reply = bus.join_says(bed.service, 'ou_A', '入会 123456789')
         self.assertIn('授权', reply)
         link = re.search(r'https?://\S+', reply)
         self.assertTrue(link, reply)

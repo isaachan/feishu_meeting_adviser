@@ -33,6 +33,7 @@ STATES = {
     "revoked": "已撤销",
 }
 WRITES = {"join", "end", "subscribe", "approve", "deny", "revoke", "unsubscribe"}
+SILENT_NOTIFICATIONS = {"session.draining"}
 ERRORS = {
     "not_found": "未找到该会议或申请，可能已经结束。",
     "meeting_not_found": "未在日历中找到这场会议。如果是即时会议，请先进入飞书会议。",
@@ -199,19 +200,20 @@ class BotService:
                 )
             if new_snapshot is not None:
                 self.store.set_snapshot(scope, revision, new_snapshot)
-            self.store.task_state(
-                task["task_id"],
-                "sending",
-                prompt_version=getattr(self.model, "prompt_version", ""),
-                model=getattr(self.model, "model", ""),
-            )
-            self._send(
-                card,
-                actor,
-                scope,
-                reply_to=task["message_id"] if task["kind"] == "text" else "",
-                delivery_id="task:" + task["task_id"],
-            )
+            if card is not None:
+                self.store.task_state(
+                    task["task_id"],
+                    "sending",
+                    prompt_version=getattr(self.model, "prompt_version", ""),
+                    model=getattr(self.model, "model", ""),
+                )
+                self._send(
+                    card,
+                    actor,
+                    scope,
+                    reply_to=task["message_id"] if task["kind"] == "text" else "",
+                    delivery_id="task:" + task["task_id"],
+                )
             self.store.task_state(
                 task["task_id"],
                 "done",
@@ -314,8 +316,12 @@ class BotService:
                     "操作已处理",
                     "这项操作已经处理过，请查看当前状态或已收到的结果通知。",
                 ), None
+            # Joining completes almost immediately, so the transient ack would be
+            # immediately followed by the result and only add confusion.
+            if name == "join":
+                return None, None
             return plain(
-                "正在入会" if name == "join" else "正在处理",
+                "正在处理",
                 "已接收操作，完成后会通知你，无需重复提交。",
             ), None
         if name == "meetings":
@@ -687,12 +693,17 @@ class BotService:
     def _deliver_notification(self, row):
         actor = row["recipient"]
         payload = json.loads(row["payload"])
-        scope = self.store.latest_scope(actor, self.scope(actor))
-        card = self._notification_view(row["kind"], payload, actor)
         if not self.advisor.notification_result(row["uuid"], "sending").get(
             "claimed"
         ):
             return
+        # Draining is almost always followed by the ended notification; showing
+        # the transient "stopping" message only confuses users.
+        if row["kind"] in SILENT_NOTIFICATIONS:
+            self.advisor.notification_result(row["uuid"], "sent")
+            return
+        scope = self.store.latest_scope(actor, self.scope(actor))
+        card = self._notification_view(row["kind"], payload, actor)
         try:
             mid = self._send(card, actor, scope, delivery_id=row["uuid"])
         except DeliveryRejected:

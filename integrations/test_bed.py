@@ -172,32 +172,35 @@ class FakeImBus:
             before_replies = len(self.replies)
             before_dms = len(self.dms)
         service.handle_message(open_id, text, f'om-in-{self._counter}')
-        deadline = time.monotonic() + 5
+        reply = None
+        deadline = time.monotonic() + 20
         while time.monotonic() < deadline:
             with self._lock:
-                if len(self.replies) > before_replies:
-                    reply = self.replies[-1][1]
-                    break
+                results = [
+                    m for actor, m in self.dms[before_dms:]
+                    if actor == open_id
+                    and message_title(m) in (
+                        '入会成功','操作结果','操作未完成','需要完成授权'
+                    )
+                ]
+                reply = (
+                    self.replies[before_replies][1]
+                    if len(self.replies) > before_replies else None
+                )
+            if results:
+                return results[-1]
+            if reply is not None and message_title(reply) != '正在处理':
+                return reply
             time.sleep(0.02)
-        else:
-            return ''
-        if message_title(reply) not in ('正在入会','正在处理'):
+        if reply is not None:
             return reply
-        deadline=time.monotonic()+20
-        while time.monotonic()<deadline:
-            with self._lock:
-                results=[m for actor,m in self.dms[before_dms:] if actor==open_id
-                    and message_title(m) in ('入会成功','操作结果','操作未完成','需要完成授权')]
-            if results:return results[-1]
-            time.sleep(.02)
-        raise AssertionError(f'operation result missing: {text}')
+        return ''
 
     def join_says(self, service, open_id, text, *, timeout=20):
-        """Send a slow 入会 command (T6): ack reply is immediate, the real
-        outcome (success command / error link) arrives as a DM; returns both."""
+        """Send a 入会 command; the outcome (success command / error link)
+        arrives as a DM. Joining has no interim ack, so ack is empty."""
         result = self.user_says(service,open_id,text)
-        ack = next((m for _,m in reversed(self.replies) if message_title(m)=='正在入会'), '')
-        return ack,result
+        return '', result
 
     def dms_to(self, open_id):
         with self._lock:

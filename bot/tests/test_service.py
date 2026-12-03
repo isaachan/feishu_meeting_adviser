@@ -279,6 +279,22 @@ class BotServiceTests(unittest.TestCase):
         self.assertTrue(str(message).startswith("会参谋已暂停"))
         self.assertIn("周会（会议号 123456789）", str(message))
 
+    def test_draining_notification_is_consumed_without_display(self):
+        self.advisor.notifications = [
+            {
+                "uuid": "n-drain",
+                "recipient": "ou_A",
+                "kind": "session.draining",
+                "payload": json.dumps(
+                    {"meeting_no": "123456789", "title": "周会", "reason": "manual"}
+                ),
+            }
+        ]
+        self.bot.poll_once()
+        self.bot.poll_once()
+        self.assertEqual(self.transport.dms, [])
+        self.assertIn("n-drain", self.advisor.claimed)
+
     def test_status_notifications_are_plain_text(self):
         self.advisor.notifications = [
             {
@@ -359,6 +375,13 @@ class BotServiceTests(unittest.TestCase):
         message = self.say("开启 123456789")
         self.assertIsNone(message.view)
         self.assertTrue(str(message).startswith("操作已处理"))
+
+    def test_join_does_not_send_a_transient_ack(self):
+        self.model.intent = Intent("join", meeting_ref="123456789")
+        self.bot.handle_message("ou_A", "入会 123456789", "join-message")
+        self.assertTrue(self.bot.process_once())
+        self.assertEqual(self.transport.replies, [])
+        self.assertEqual(self.advisor.calls[-1][2], "join")
 
     def test_same_message_deduplicated_and_context_isolated(self):
         self.say("我的会议", "ou_A")
