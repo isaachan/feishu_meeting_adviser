@@ -130,7 +130,9 @@ class StubCalendarValidator(CalendarValidator):
         now = int(time.time())
         return {'now': now, 'meetings': [{
             'meeting_no': '123456789', 'title': '桩会议', 'start_ts': now + 3600,
-            'end_ts': now + 7200, 'is_organizer': True, 'in_progress': False}]}
+            'end_ts': now + 7200, 'is_organizer': True, 'in_progress': False,
+            'instance_key': meeting_instance_key(
+                '123456789', 'cal_stub', 'evt_123456789', self.DEFAULT_START_TS)}]}
 
 
 class ApiError(Exception):

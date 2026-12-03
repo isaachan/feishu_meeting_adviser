@@ -148,6 +148,7 @@ class FakeImBus:
     def __init__(self):
         self.replies = []   # (message_id, text)
         self.dms = []       # (open_id, text)
+        self.updates = []   # (message_id, text) source-card replacements
         self._counter = 0
         self._lock = threading.Lock()
 
@@ -161,6 +162,11 @@ class FakeImBus:
         with self._lock:
             self.dms.append((open_id, text))
         return f'om-dm-{len(self.dms)}'
+
+    def update_card(self, message_id, text):
+        with self._lock:
+            self.updates.append((message_id, text))
+        return f'om-upd-{len(self.updates)}'
 
     def user_says(self, service, open_id, text, *, prepare=True):
         if prepare and text.startswith(('结束会议','同意','拒绝','撤销')):

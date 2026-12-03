@@ -51,6 +51,14 @@ class FakeAdvisor:
         self.notifications = []
         self.claimed = set()
         self.error = None
+        self.sessions = [
+            {
+                "session_id": "s-one",
+                "title": "周会",
+                "meeting_no": "123456789",
+                "phase": "running",
+            }
+        ]
         self.meetings = [
             {
                 "meeting_no": str(123456789 + i),
@@ -70,16 +78,7 @@ class FakeAdvisor:
         return {"meetings": self.meetings}
 
     def list_sessions(self, actor):
-        return {
-            "sessions": [
-                {
-                    "session_id": "s-one",
-                    "title": "周会",
-                    "meeting_no": "123456789",
-                    "phase": "running",
-                }
-            ]
-        }
+        return {"sessions": self.sessions}
 
     def session_status(self, identifier):
         return {
@@ -200,6 +199,60 @@ class BotServiceTests(unittest.TestCase):
         self.say("加入第二个")
         self.assertEqual(self.advisor.calls, [])
         self.assertEqual(len(self.transport.replies[-1][1].view["items"]), 5)
+
+    def test_joined_meeting_shows_stop_and_routes_end_target(self):
+        self.advisor.sessions = [
+            {
+                "session_id": "s-live",
+                "title": "会议0",
+                "meeting_no": "123456789",
+                "phase": "running",
+                "instance_key": "occurrence-0",
+            }
+        ]
+        message = self.say()
+        joined = message.view["items"][0]
+        self.assertIn("会参谋：进行中", joined["text"])
+        self.assertEqual(
+            [a["label"] for a in joined["actions"]], ["停止会参谋", "申请订阅"]
+        )
+        stop = joined["actions"][0]
+        self.assertEqual(stop["arguments"], {"session_id": "s-live"})
+        self.assertEqual(stop["confirm_title"], "确认停止会参谋")
+        self.assertEqual(
+            stop["confirm_text"], "将停止会参谋，订阅者不再收到回答。"
+        )
+        self.model.intent = Intent("end", target_id="occurrence-0")
+        self.say("停止第一个")
+        self.assertEqual(self.advisor.calls[-1][2], "end")
+        self.assertEqual(self.advisor.calls[-1][3], {"session_id": "s-live"})
+
+    def test_draining_joined_meeting_has_no_write_buttons(self):
+        self.advisor.sessions = [
+            {
+                "session_id": "s-drain",
+                "title": "会议0",
+                "meeting_no": "123456789",
+                "phase": "draining",
+                "instance_key": "occurrence-0",
+            }
+        ]
+        message = self.say()
+        item = message.view["items"][0]
+        self.assertIn("会参谋：正在停止", item["text"])
+        self.assertEqual(item["actions"], [])
+        snapshot = self.store.context(self.bot.scope("ou_A"))[1]
+        self.assertEqual(snapshot["items"][0]["allowed"], [])
+
+    def test_status_card_stop_button_uses_shared_confirm_copy(self):
+        self.model.intent = Intent("status")
+        message = self.say("现在怎么样")
+        stop = message.view["items"][0]["actions"][0]
+        self.assertEqual(stop["label"], "停止会参谋")
+        self.assertEqual(stop["confirm_title"], "确认停止会参谋")
+        self.assertEqual(
+            stop["confirm_text"], "将停止会参谋，订阅者不再收到回答。"
+        )
 
     def test_explicit_reference_must_be_present_in_current_message(self):
         self.model.intent = Intent("join", meeting_ref="123456789")

@@ -1,12 +1,14 @@
 """Schema 2.0 presentation shared by dialogue, controls, notifications and replies."""
 
 
-def action(label, name, arguments=None, *, danger=False):
+def action(label, name, arguments=None, *, danger=False, confirm_title="", confirm_text=""):
     return {
         "label": label,
         "action": name,
         "arguments": arguments or {},
         "danger": danger,
+        "confirm_title": confirm_title,
+        "confirm_text": confirm_text,
     }
 
 
@@ -54,8 +56,14 @@ def _button(item):
         result["behaviors"] = [{"type": "callback", "value": item["value"]}]
     if item.get("danger"):
         result["confirm"] = {
-            "title": {"tag": "plain_text", "content": "确认操作"},
-            "text": {"tag": "plain_text", "content": "确认" + item["label"] + "？"},
+            "title": {
+                "tag": "plain_text",
+                "content": item.get("confirm_title") or "确认操作",
+            },
+            "text": {
+                "tag": "plain_text",
+                "content": item.get("confirm_text") or ("确认" + item["label"] + "？"),
+            },
         }
     return result
 

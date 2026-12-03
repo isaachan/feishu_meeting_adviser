@@ -34,6 +34,8 @@ STATES = {
 }
 WRITES = {"join", "end", "subscribe", "approve", "deny", "revoke", "unsubscribe"}
 SILENT_NOTIFICATIONS = {"session.draining"}
+STOP_CONFIRM_TITLE = "确认停止会参谋"
+STOP_CONFIRM_TEXT = "将停止会参谋，订阅者不再收到回答。"
 ERRORS = {
     "not_found": "未找到该会议或申请，可能已经结束。",
     "meeting_not_found": "未在日历中找到这场会议。如果是即时会议，请先进入飞书会议。",
@@ -296,7 +298,11 @@ class BotService:
         items = snapshot.get("items", [])
         target = next((i for i in items if i["id"] == intent.target_id), None)
         if target and name in target.get("allowed", []):
-            return self._dispatch(task, name, target["arguments"])
+            # Snapshots written before per-action arguments carried one flat dict.
+            arguments = target.get("arguments") or {}
+            if isinstance(arguments, dict) and name in arguments:
+                arguments = arguments[name]
+            return self._dispatch(task, name, arguments)
         # Never pick the newest request or guess a target from a stale/missing snapshot.
         if name in ("join", "subscribe"):
             return self._meetings(task, {"filters": intent.filters, "choose": name})
@@ -337,6 +343,11 @@ class BotService:
     def _meetings(self, task, args):
         result = self.advisor.list_meetings(task["actor"])
         rows = [r for r in result.get("meetings", []) if r.get("meeting_no")]
+        sessions = {
+            s["instance_key"]: s
+            for s in self.advisor.list_sessions(task["actor"]).get("sessions", [])
+            if s.get("instance_key")
+        }
         filters = args.get("filters", {})
         rows = [
             r
@@ -358,26 +369,52 @@ class BotService:
             end = datetime.datetime.fromtimestamp(
                 row["end_ts"], ZoneInfo("Asia/Shanghai")
             )
+            session = sessions.get(row.get("instance_key") or "")
+            phase_note = ""
+            # Per-action arguments: one item can carry both join and end targets.
+            item_arguments = {"join": dict(arguments), "subscribe": dict(arguments)}
+            allowed = ["join", "subscribe"]
+            if session is not None and session.get("phase") in PHASES:
+                phase = session["phase"]
+                phase_note = "\n会参谋：" + PHASES[phase]
+                if phase in ("running", "paused"):
+                    item_arguments["end"] = {"session_id": session["session_id"]}
+                    allowed = ["end", "subscribe"]
+                else:
+                    allowed = []
             text = (
                 f"**{escape_md(row['title'])}**\n"
                 f"{start:%m-%d %H:%M}–{end:%m-%d %H:%M} · 会议号 {row['meeting_no']}\n"
                 + ("进行中 · " if row.get("in_progress") else "")
                 + ("你是组织者" if row.get("is_organizer") else "非组织者")
+                + phase_note
             )
             # Subscription lookup is resolved at execution; a meeting occurrence
             # is not itself a subscription grant.
-            buttons = [
-                action("入会", "join", arguments),
-                action("申请订阅", "subscribe", arguments),
-            ]
+            buttons = []
+            if "end" in allowed:
+                buttons.append(
+                    action(
+                        "停止会参谋",
+                        "end",
+                        item_arguments["end"],
+                        danger=True,
+                        confirm_title="确认停止会参谋",
+                        confirm_text=STOP_CONFIRM_TEXT,
+                    )
+                )
+            if "join" in allowed:
+                buttons.append(action("入会", "join", arguments))
+            if "subscribe" in allowed:
+                buttons.append(action("申请订阅", "subscribe", arguments))
             items.append({"text": text, "actions": buttons})
             targets.append(
                 {
                     "id": row.get("instance_key")
                     or f"meeting:{row['meeting_no']}:{row['start_ts']}",
                     "label": row["title"],
-                    "arguments": arguments,
-                    "allowed": ["join", "subscribe"],
+                    "arguments": item_arguments,
+                    "allowed": allowed,
                 }
             )
         nav = []
@@ -412,7 +449,16 @@ class BotService:
                 s.get("state") == "live" for s in status.get("sources", [])
             )
             buttons = (
-                [action("停止会参谋", "end", args, danger=True)]
+                [
+                    action(
+                        "停止会参谋",
+                        "end",
+                        args,
+                        danger=True,
+                        confirm_title=STOP_CONFIRM_TITLE,
+                        confirm_text=STOP_CONFIRM_TEXT,
+                    )
+                ]
                 if status["phase"] in ("running", "paused")
                 else []
             )

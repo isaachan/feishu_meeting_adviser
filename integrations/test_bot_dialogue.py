@@ -167,3 +167,27 @@ class BotDialogueIntegrationTests(unittest.TestCase):
                 timeout=5,
             )
         )
+
+    def test_stop_button_on_joined_meeting_card(self):
+        bed = self.bed
+        bed.authorize("ou_A")
+        self.route = {"action": "meetings", "reply": "查看近期会议。"}
+        card = bed.bus.user_says(bed.service, "ou_A", "帮我看看接下来的会议")
+        self.assertEqual(card.view["items"][0]["actions"][0]["label"], "入会")
+        bed.service.handle_card(
+            "ou_A", card.view["items"][0]["actions"][0]["value"], "join-click"
+        )
+        self.wait_card("入会成功")
+
+        self.route = {"action": "meetings", "reply": "查看近期会议。"}
+        card = bed.bus.user_says(bed.service, "ou_A", "会议列表")
+        item = card.view["items"][0]
+        self.assertIn("会参谋：进行中", item["text"])
+        self.assertEqual(
+            [a["label"] for a in item["actions"]], ["停止会参谋", "申请订阅"]
+        )
+        stop = item["actions"][0]
+        bed.service.handle_card("ou_A", stop["value"], "stop-click")
+        self.wait_card("操作结果")
+        phase = bed.advisor_db_read("SELECT phase FROM sessions")[0][0]
+        self.assertIn(phase, ("draining", "ended"))
