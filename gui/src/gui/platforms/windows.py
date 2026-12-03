@@ -19,5 +19,11 @@ def capture_root() -> Path:
     return root / 'gui' / 'recorder' / 'audio'
 
 
+def log_root() -> Path:
+    base = os.environ.get('LOCALAPPDATA')
+    root = Path(base) if base else Path.home() / 'AppData' / 'Local'
+    return root / 'gui' / 'logs'
+
+
 def close_while_capturing() -> str:
     return 'block'

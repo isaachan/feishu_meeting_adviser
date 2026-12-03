@@ -26,6 +26,10 @@ def capture_root() -> Path:
     return _impl().capture_root()
 
 
+def log_root() -> Path:
+    return _impl().log_root()
+
+
 def close_while_capturing() -> str:
     """'hide' keeps capturing with the window hidden; 'block' refuses to close."""
     return _impl().close_while_capturing()

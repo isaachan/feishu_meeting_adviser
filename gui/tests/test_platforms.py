@@ -14,24 +14,32 @@ class PlatformPolicyTests(unittest.TestCase):
             self.assertEqual(platforms.close_while_capturing(), 'block')
             self.assertEqual(platforms.capture_root(),
                              Path('/tmp/localappdata/gui/recorder/audio'))
+            self.assertEqual(platforms.log_root(),
+                             Path('/tmp/localappdata/gui/logs'))
 
     def test_windows_falls_back_to_home_without_localappdata(self):
         with patch('gui.platforms.sys.platform', 'win32'), \
                 patch.dict(os.environ, {'LOCALAPPDATA': ''}):
             self.assertEqual(platforms.capture_root(),
                              Path.home() / 'AppData/Local/gui/recorder/audio')
+            self.assertEqual(platforms.log_root(),
+                             Path.home() / 'AppData/Local/gui/logs')
 
     def test_macos_hides_close_and_uses_application_support(self):
         with patch('gui.platforms.sys.platform', 'darwin'):
             self.assertEqual(platforms.close_while_capturing(), 'hide')
             self.assertEqual(platforms.capture_root(),
                              Path.home() / 'Library/Application Support/gui/recorder/audio')
+            self.assertEqual(platforms.log_root(),
+                             Path.home() / 'Library/Application Support/gui/logs')
 
     def test_generic_hides_close_and_uses_home_state(self):
         with patch('gui.platforms.sys.platform', 'linux'):
             self.assertEqual(platforms.close_while_capturing(), 'hide')
             self.assertEqual(platforms.capture_root(),
                              Path.home() / '.local/state/gui/recorder/audio')
+            self.assertEqual(platforms.log_root(),
+                             Path.home() / '.local/state/gui/logs')
 
 
 if __name__ == '__main__':

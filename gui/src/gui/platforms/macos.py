@@ -16,5 +16,9 @@ def capture_root() -> Path:
     return Path.home() / 'Library' / 'Application Support' / 'gui' / 'recorder' / 'audio'
 
 
+def log_root() -> Path:
+    return Path.home() / 'Library' / 'Application Support' / 'gui' / 'logs'
+
+
 def close_while_capturing() -> str:
     return 'hide'
