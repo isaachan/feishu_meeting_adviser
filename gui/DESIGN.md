@@ -214,7 +214,7 @@ boot → 无 device_token：扫码登录 → 单会话主页
 | /gui/sessions 携流令牌过 HTTPS | 与 bot IM 下发命令同级 | 记入契约 §9 风险表 |
 | PyInstaller + PySide6/sounddevice 共存打包 | 体积 ~100–200MB；PortAudio 由 sounddevice wheel 自带 | G6 实测；v1 手动整包替换升级 |
 | Qt 与 recorder 线程模型合流 | CaptureSession/uplink 自带线程；Qt 只做 UI 与编排 | capture 全部在 QThread/信号面隔离，不共线程 |
-| 崩溃兜底 | GUI 崩溃 = 采集中断（同进程代价） | recorder 的断线缓冲在进程内失效属接受项；云端 idle_timeout→draining 兜底（既有语义） |
+| 崩溃兜底 | GUI 崩溃 = 采集中断（同进程代价） | recorder 的断线缓冲在进程内失效属接受项；云端 idle_timeout→draining 兜底（既有语义）；GUI 本地滚动日志（`gui.log`/`gui-fatal.log`，保留 7 天）供事后诊断 |
 
 ## 10. 验收口径（G6a 命令行形态 → G6b 打包形态）
 

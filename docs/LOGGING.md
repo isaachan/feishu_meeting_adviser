@@ -23,6 +23,8 @@ admin ───┘                                              admin-site「下
 
 六个服务（advisor、bot、auth、stt-server、llm-gateway、admin-site）统一由共享内核 `meeting-shared` 提供 `jsonlog`，把 stdlib logging 渲染为**一行一个 JSON 对象**，追加到 `data/prod/logs/<svc>.log`（`prod-run.sh` 的重定向不变）。各服务在同一仓库、同一 commit 下与 `shared/` 一起安装，`integrations/test_log_platform.py` 守护“无本地拷贝、都依赖 meeting-shared”。
 
+GUI 客户端不在上述服务面内：它只在用户机器上写本地滚动日志（`gui.log`，保留 7 天），用于现场崩溃/故障诊断，不上报日志平台。详见 [gui/README](../gui/README.md#本地日志)。
+
 | 字段 | 说明 |
 |---|---|
 | `@timestamp` | RFC3339 UTC（微秒）。OpenObserve 以此为事件时间，离线补传时间仍准确 |

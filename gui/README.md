@@ -53,6 +53,22 @@ powershell -ExecutionPolicy Bypass -File .\gui\windows\build.ps1
 
 采集中关窗的平台差异：macOS 隐藏窗口继续采集；Windows 拒绝关闭并提示先断开（`src/gui/platforms/`）。
 
+## 本地日志
+
+GUI 只在本地写诊断日志，不上报远端。默认目录：
+
+| 平台 | 路径 |
+|---|---|
+| macOS | `~/Library/Application Support/gui/logs/` |
+| Windows | `%LOCALAPPDATA%\gui\logs\` |
+| Linux/开发 | `~/.local/state/gui/logs/` |
+
+- `gui.log`：启动/退出、登录与网络状态、采集起停及异常；每日滚动，保留 7 天。
+- `gui-fatal.log`：原生崩溃（段错误/abort）时的线程栈（`faulthandler`）。
+- 未捕获异常（主线程/工作线程）、Qt 警告与 critical 也写入 `gui.log`。
+- 可用环境变量 `GUI_LOG_DIR` 覆盖目录，便于现场排障。
+- 日志不记录设备凭据、请求头或请求体。
+
 ## 本地凭据
 
 - `device_token`（设备凭据，非用户 OAuth token）：macOS Keychain / Windows Credential Manager（经 keyring）；无后端环境自动退化为内存。
