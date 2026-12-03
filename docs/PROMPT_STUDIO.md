@@ -188,6 +188,12 @@ admin-site 导出的 TXT（`admin-site/src/admin_site/static/index.html`）：
   - my-lark 在 stable profile 默认关闭：用 `--noam-profile dev`，或 `noam features enable my-lark` 后完成 `noam my-lark auth qr-login`。
   - 验收：fake noam 覆盖 URL/参数/失败提示/场景追加；无会话时清晰失败，不阻塞 PS1–PS7。
 
+- [x] **PS9 · 播放控制条**
+  - `replay.py`：`pause()`/`resume()` 冻结下一条字幕的倒计时（ingest keepalive 与进度照常，进行中的 job 照跑）；`stop()` 在所有等待循环里抛 `ReplayCancelled`。
+  - `web.py`：`idle → opening → running ⇄ paused → done`；`stop()` 把活跃 run 置为 `stopping`，worker 收尾后报 `stopped`。`POST /api/run/pause|resume|stop`，`/api/run` 带 `sent_turns/total_turns`。
+  - `index.html`：「运行」面板改为 ▶/⏸/⏹（内联 SVG）+ 进度条，删除独立的“开始重放”按钮。
+  - 验收：`tests/test_runner.py` 用脚本化 ReplayRun 覆盖状态机；`test_web.py` 走真实 advisor 验证暂停/继续/停止；`test_frontend.py` 用 node 校验 `transportState()` 的按钮启停。
+
 ## 11. 风险与已知边界
 
 - **NSDP catalog 按 session 冻结**：每个新 session 会后台跑一次 `noam nsdp info`（30–60s）；最早几条决策可能没有 catalog。与生产行为一致；后续可用缓存预置 catalog 行优化。

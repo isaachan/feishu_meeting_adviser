@@ -265,17 +265,23 @@ prompt-studio: http://<server-ip>:8765
 
 1. 粘贴 TXT，填写标题/会议描述。
 2. 设置每行间隔秒数（默认 0.5；0 表示尽快）。
-3. 点“解析”检查识别结果，再点“开始重放”。
-4. 右侧查看：
+3. 点“解析”检查识别结果。
+4. 右侧「运行」面板是播放控制条（没有单独的“开始重放”按钮）：
+   - ▶：`idle` 时开始重放；`paused` 时是“继续”；`done`/`stopped`/`error` 后是“重新开始”——会开一个全新 run，不复用上次的会话。
+   - ⏸ 暂停：只停止喂下一条字幕。advisor 进程不杀，进行中的模型任务照跑，暂停期间仍可能出 reply；提示词/模型切换保持锁定。全部字幕发出后 ⏸ 置灰。
+   - ⏹ 停止：硬中止。立刻停掉该 run 的 advisor，结果面板停留在最后一份实时快照；不能续跑，只能 ▶ 重新开始。
+   - 进度条：已发送/总字幕数；全部发出后显示“等待决策中…”。
+   - 单次暂停不要超过 15 分钟：advisor 的 `idle_timeout_s`（900 秒）只认音频，超时会按空闲结束会话，之后继续或等待决策会失败。
+5. 右侧“结果”查看：
    - 每条人类字幕对应的 decision / reply
    - `jobs`、`complete`、`replies` 数量
    - 每条 job 的 `control`、`reply`、snapshot 摘要
    - material（description/documents/state/context_version）
    - advisor 日志路径
-5. “提示词”区域可在线编辑三个 prompt 文件；保存为原子写。
-6. 顶部可切换模型；切换会重启 gateway。
+6. “提示词”区域可在线编辑三个 prompt 文件；保存为原子写。
+7. 顶部可切换模型；切换会重启 gateway。
 
-运行中禁止修改提示词或切换模型。提示词是完整链路：`agent_prompt.txt + snapshot_rules.txt + reply_markdown_rules.txt`，只改一个可能不够。
+运行中（含暂停、停止中）禁止修改提示词或切换模型。提示词是完整链路：`agent_prompt.txt + snapshot_rules.txt + reply_markdown_rules.txt`，只改一个可能不够。
 
 ### 6.4 启动配置
 
@@ -443,3 +449,4 @@ tail -f data/prompt-studio/logs/prompt-studio.log
 - 不做生产部署、反代、HTTPS 证书；`scripts/prompt-studio-up.sh` 只是内网调试常驻服务，不是生产部署方案。公网访问请用 SSH 隧道或带认证的网关。
 - 模型只支持“重启 gateway 切换”，不支持 per-request 热切换。
 - NSDP catalog/外部工具查询可能让首个决策变慢；这是 advisor/gateway 的真实行为。
+- 暂停只暂停喂字幕，不能暂停模型任务；暂停超过 advisor 的 `idle_timeout_s`（15 分钟）会话会被按空闲结束。停止是硬中止，不产生最终决策，也不能续跑。

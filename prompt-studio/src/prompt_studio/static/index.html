@@ -42,8 +42,17 @@
   .pill { border:1px solid var(--line); border-radius:99px; padding:1px 8px;
           color:var(--muted); }
   .pill.running { color:var(--warn); border-color:var(--warn); }
+  .pill.paused { color:var(--accent); border-color:var(--accent); }
   .pill.done { color:var(--good); border-color:var(--good); }
   .pill.error { color:var(--bad); border-color:var(--bad); }
+  .transport { display:flex; align-items:center; gap:8px; margin-bottom:8px; }
+  button.icon { width:36px; height:36px; padding:0; border-radius:50%;
+                display:inline-flex; align-items:center; justify-content:center; }
+  .progress { flex:1; height:6px; background:var(--sunken);
+              border:1px solid var(--line); border-radius:99px; overflow:hidden; }
+  #progress-bar { height:100%; width:0; background:var(--accent);
+                  transition:width .2s; }
+  #progress-text { min-width:120px; text-align:right; }
   #banner { display:none; margin:12px 16px 0; padding:8px 10px;
             border:1px solid var(--bad); color:var(--bad); border-radius:4px;
             white-space:pre-wrap; }
@@ -97,7 +106,6 @@
         <input id="paced-seconds" type="number" min="0" max="3600"
                step="0.1" value="0.5" style="width:90px">
         <button id="parse">解析</button>
-        <button id="start" class="primary">开始重放</button>
       </div>
       <div class="muted" id="parse-info">尚未解析</div>
     </section>
@@ -115,6 +123,19 @@
   <div>
     <section>
       <h2>运行</h2>
+      <div class="transport">
+        <button id="play" class="icon primary" title="开始重放" aria-label="开始重放">
+          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M8 5v14l11-7z"/></svg>
+        </button>
+        <button id="pause" class="icon" title="暂停" aria-label="暂停" disabled>
+          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M6 5h4v14H6zm8 0h4v14h-4z"/></svg>
+        </button>
+        <button id="stop" class="icon" title="停止" aria-label="停止" disabled>
+          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M6 6h12v12H6z"/></svg>
+        </button>
+        <div id="progress" class="progress" role="progressbar" aria-label="已发送字幕" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div id="progress-bar"></div></div>
+        <span id="progress-text" class="muted">0/0 条</span>
+      </div>
       <div class="stat" id="run-meta"><span>等待开始</span></div>
     </section>
     <section>
@@ -126,7 +147,6 @@
 <script>
 'use strict';
 const $ = (id) => document.getElementById(id);
-const ACTIVE = ['opening', 'running', 'paused', 'stopping'];
 const state = { run: null, prompts: {}, poll: null };
 const THEME_KEY = 'prompt-studio-theme';
 const themeMedia = window.matchMedia
@@ -191,10 +211,59 @@ async function api(path, options) {
 }
 
 function setBusy(busy) {
-  $('start').disabled = busy;
   $('apply-model').disabled = busy;
   $('save-prompt').disabled = busy;
   $('paced-seconds').disabled = busy;
+}
+
+function transportState(run) {
+  const phase = run.state;
+  const sent = run.sent_turns || 0;
+  const total = run.total_turns || 0;
+  const live = ['opening', 'running', 'paused'].includes(phase);
+  const active = live || phase === 'stopping';
+  const settled = phase === 'running' && sent >= total;
+  return {
+    active,
+    play: phase === 'paused' || !active,
+    playLabel: phase === 'paused' ? '继续'
+      : phase === 'idle' ? '开始重放'
+      : active ? '重放进行中' : '重新开始',
+    pause: phase === 'running' && sent < total,
+    stop: live,
+    percent: total ? Math.min(100, Math.round(100 * sent / total)) : 0,
+    progress: total
+      ? `${sent}/${total} 条${settled ? ' · 等待决策中…' : ''}`
+      : '0/0 条',
+    pill: phase === 'done' ? 'done'
+      : phase === 'error' ? 'error'
+      : phase === 'paused' ? 'paused'
+      : active ? 'running' : '',
+  };
+}
+
+function renderTransport(run) {
+  const view = transportState(run);
+  $('play').disabled = !view.play;
+  $('play').title = view.playLabel;
+  $('play').setAttribute('aria-label', view.playLabel);
+  $('pause').disabled = !view.pause;
+  $('stop').disabled = !view.stop;
+  $('progress-bar').style.width = `${view.percent}%`;
+  $('progress-text').textContent = view.progress;
+  $('progress').setAttribute('aria-valuenow', String(view.percent));
+}
+
+async function controlRun(action) {
+  showError(null);
+  applyRun(await api(`/api/run/${action}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+  }));
+}
+
+function playRun() {
+  return (state.run && state.run.state === 'paused'
+    ? controlRun('resume') : startRun()).catch(showError);
 }
 
 async function refreshConfig() {
@@ -265,9 +334,10 @@ function jobSummary(job) {
 function renderRun(run) {
   if (!run) return;
   if (run.error) showError(run.error);
-  const active = ACTIVE.includes(run.state);
+  const { active } = transportState(run);
   setBusy(active);
   $('transcript').readOnly = active;
+  renderTransport(run);
 
   const meta = $('run-meta');
   meta.replaceChildren(
@@ -344,16 +414,14 @@ function renderResult(result, active) {
 function applyRun(run) {
   state.run = run;
   $('run-state').textContent = run.state;
-  $('run-state').className = `pill ${run.state === 'done' ? 'done'
-    : run.state === 'error' ? 'error'
-    : ACTIVE.includes(run.state) ? 'running' : ''}`;
+  $('run-state').className = `pill ${transportState(run).pill}`;
   renderRun(run);
 }
 
 async function poll() {
   try {
     const run = await api('/api/run');
-    applyRun(run);
+    if (run) applyRun(run);
   } catch (error) {
     showError(error);
   }
@@ -361,7 +429,9 @@ async function poll() {
 
 function bind() {
   $('parse').onclick = () => parseTranscript().catch(showError);
-  $('start').onclick = () => startRun().catch(showError);
+  $('play').onclick = playRun;
+  $('pause').onclick = () => controlRun('pause').catch(showError);
+  $('stop').onclick = () => controlRun('stop').catch(showError);
   $('theme').onchange = () => {
     saveTheme($('theme').value);
     applyTheme($('theme').value);
