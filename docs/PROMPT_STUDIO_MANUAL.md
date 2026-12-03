@@ -22,7 +22,7 @@
 python3 -m venv .venv-local
 .venv-local/bin/pip install -U pip
 .venv-local/bin/pip install \
-  -e ./auth -e ./advisor -e ./llm-gateway -e './prompt-studio[dev]'
+  -e ./shared -e ./auth -e ./advisor -e ./llm-gateway -e './prompt-studio[dev]'
 
 .venv-local/bin/prompt-studio --help
 ```

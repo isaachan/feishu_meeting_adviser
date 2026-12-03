@@ -72,7 +72,7 @@ if [[ ! -x "$VENV/bin/python" ]]; then
   "$PYTHON_BIN" -m venv "$VENV"
 fi
 "$VENV/bin/pip" install --upgrade --force-reinstall \
-  "$ROOT/auth" "$ROOT/advisor" "$ROOT/llm-gateway" "$ROOT/prompt-studio"
+  "$ROOT/shared" "$ROOT/auth" "$ROOT/advisor" "$ROOT/llm-gateway" "$ROOT/prompt-studio"
 "$VENV/bin/prompt-studio" init --data-dir "$DATA_DIR" >/dev/null
 
 user="$(id -un)"
