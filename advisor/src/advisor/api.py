@@ -422,6 +422,7 @@ class AdvisorApi:
         sessions = self.store.list_sessions(owner)
         return {'sessions': [{'session_id': s['session_id'], 'meeting_no': s['meeting_no'],
                               'title': s['title'], 'phase': s['phase'],
+                              'instance_key': s['meeting_instance_key'],
                               'started_at': s['started_at']} for s in sessions]}
 
     def session_status(self, session_id):

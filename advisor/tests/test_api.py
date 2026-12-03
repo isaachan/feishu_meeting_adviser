@@ -549,6 +549,8 @@ class SessionOpsTests(ApiBase):
         body = self.created()
         status, listing = self.get(f"/sessions?owner_open_id=ou_A")
         self.assertEqual([s['session_id'] for s in listing['sessions']], [body['session_id']])
+        self.assertEqual(listing['sessions'][0]['instance_key'],
+                         body['meeting_instance_key'])
         status, state = self.get(f"/sessions/{body['session_id']}/status")
         self.assertEqual(state['phase'], 'running')
         self.assertEqual(state['material_present'], True)

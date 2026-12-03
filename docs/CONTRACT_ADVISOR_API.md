@@ -1,5 +1,7 @@
 # Advisor 内部 API 契约（bot ↔ advisor）
 
+> **v2.13（2026-12-03）**：§3.1 `GET /sessions` 每项新增 `instance_key`（即会话的 `meeting_instance_key`，additive）：bot 用它与 `GET /meetings` 的场次 `instance_key` 精确匹配"已入会"场次，在会议列表对已入会场次展示「停止会参谋」按钮。忽略该字段的消费端不受影响。advisor/bot 同仓同步。
+>
 > **v2.12（2026-11-29）**：§2 支持**即时会议（无日历事件）**。日历解析返回 `meeting_not_found` 或 `outside_window` 时，advisor 用 owner 的 user token 调 VC `user_active_meeting` + 会议详情兜底；只有 VC 证明会议进行中且调用者**在会**并满足准入（VC 主持人，或 admin 名单 enabled 且当前在会的 supervisor）才建会。需要 `vc:meeting.meetingevent:read`，旧 token 缺 scope 返回 `authorization_required`（intent=`instant:<会议号>`）。即时会议绑定 `event_calendar_id=adhoc`、`event=<vc_meeting_id>`、`meeting_instance_key="{meeting_no}|adhoc/{vc_meeting_id}|{vc_start_unix}"`，材料为空；§2 响应新增 `meeting_kind: calendar|instant`；新增错误码 `not_in_meeting`。见 [REQUIREMENTS v0.6](REQUIREMENTS.md) / [STATE_MACHINES v2.2](STATE_MACHINES.md)。
 >
 > **v2.11（2026-11-25）**：§1.1/§2 实例唯一性改为**只约束未结束会话**——`ended` 后可在本场日历时间窗内重新 `POST /sessions`，新建独立 session（新 session_id/令牌/claim，不继承旧订阅与材料）。draining 期间返回新错误码 `instance_draining`（提示稍后重试）；`instance_ended` 不再由建会路径产生，仅保留码位兼容。schema v12 对应把实例键与 VC id 唯一索引改为非 ended 的 partial unique。见 [STATE_MACHINES v2.1 §1.4](STATE_MACHINES.md)。
@@ -122,10 +124,11 @@
 
 ```json
 {"sessions": [{"session_id": "s-3f9c", "meeting_no": "123456789", "title": "周会",
-  "phase": "running", "started_at": "…", "idle_timeout_s": 900}]}
+  "phase": "running", "instance_key": "123456789|cal_x/evt_y|1762801200",
+  "started_at": "…", "idle_timeout_s": 900}]}
 ```
 
-只返回 running/paused/draining 会话（v2：全部非 ended，按 started_at 倒序；"最近一场未结束会话" = 首元素）。
+只返回 running/paused/draining 会话（v2：全部非 ended，按 started_at 倒序；"最近一场未结束会话" = 首元素）。`instance_key`（v2.13）为会话绑定的 `meeting_instance_key`，与 `GET /meetings` 场次的 `instance_key` 同构，bot 据此把会话对应到日历场次（即时会议 `adhoc/…` 不会出现在会议列表中）。
 
 ### 3.2 `GET /sessions/{id}/status?owner_open_id=ou_A`
 
