@@ -24,7 +24,16 @@ class StudioApp:
         self._gateway_lock = threading.Lock()
 
     def close(self):
-        self.runner.stop()
+        self.runner.shutdown()
+
+    def pause_run(self) -> dict:
+        return self.runner.pause()
+
+    def resume_run(self) -> dict:
+        return self.runner.resume()
+
+    def stop_run(self) -> dict:
+        return self.runner.stop()
 
     def config(self) -> dict:
         return {

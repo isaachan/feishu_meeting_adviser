@@ -3,17 +3,19 @@
 A run owns one advisor process and one session. The stack's auth/gateway/fake
 STT are shared and long-lived. Human lines are sent paced by a configurable
 interval so model work overlaps with caption arrival; ``paced_seconds=0``
-sends them back to back.
+sends them back to back. ``pause()`` holds the feed (the advisor stays up and
+finishes in-flight work) and ``stop()`` cancels the run.
 """
 from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Callable
 import math
 import secrets
+import threading
 import time
+from typing import Callable
 from uuid import uuid4
 
 from .clients import AdvisorClient, ClientError, RecorderArgs
@@ -33,8 +35,13 @@ class ReplayTimeout(ReplayError):
     pass
 
 
+class ReplayCancelled(ReplayError):
+    pass
+
+
 DEFAULT_PACED_SECONDS = 0.5
 MAX_PACED_SECONDS = 3600.0
+CONTROL_TICK_S = 0.2
 
 
 def validate_paced_seconds(value: object) -> float:
@@ -102,11 +109,39 @@ class ReplayRun:
         self._ingest_ended = False
         self._last_keepalive = time.monotonic()
         self._snapshots: dict[str, dict] = {}
+        self._resumed = threading.Event()
+        self._resumed.set()
+        self._cancelled = threading.Event()
+        self._sent_turns = 0
         self.on_progress = on_progress
 
     @property
     def human_turns(self):
         return self.transcript.human_turns
+
+    @property
+    def total_turns(self) -> int:
+        return len(self.human_turns)
+
+    @property
+    def sent_turns(self) -> int:
+        return self._sent_turns
+
+    @property
+    def paused(self) -> bool:
+        return not self._resumed.is_set()
+
+    def pause(self) -> None:
+        """Hold the feed before the next line; in-flight jobs keep running."""
+        self._resumed.clear()
+
+    def resume(self) -> None:
+        self._resumed.set()
+
+    def stop(self) -> None:
+        """Cancel the run at the next check; a paused feed is released too."""
+        self._cancelled.set()
+        self._resumed.set()
 
     def open(self) -> 'ReplayRun':
         if self._opened:
@@ -223,34 +258,64 @@ class ReplayRun:
         return message
 
     def run_paced(self, paced_seconds: float = DEFAULT_PACED_SECONDS) -> ReplayResult:
-        """Send lines at a fixed interval without waiting for each decision."""
-        paced_seconds = validate_paced_seconds(paced_seconds)
+        """Open, send lines at a fixed interval, wait for the decision, close."""
         self.open()
         try:
-            if self.ingest is None:
-                raise ReplayError('ingest missing')
-            for index, _turn in enumerate(self.human_turns):
-                if index:
-                    self._wait_paced(paced_seconds)
-                self.ingest.send_turn()
-            self._wait_captions(Counter(turn.text for turn in self.human_turns))
-            self.finish()
-            self.wait_settled()
-            return self.collect()
+            return self.send_paced(paced_seconds)
         finally:
             self.close()
 
+    def send_paced(self, paced_seconds: float = DEFAULT_PACED_SECONDS) -> ReplayResult:
+        """Send lines at a fixed interval without waiting for each decision.
+
+        The run must be open; the caller closes it. ``pause()`` freezes the
+        countdown before the next line and ``stop()`` raises ReplayCancelled.
+        """
+        paced_seconds = validate_paced_seconds(paced_seconds)
+        if not self._opened:
+            raise ReplayError('run is not open')
+        if self.ingest is None:
+            raise ReplayError('ingest missing')
+        self._check_cancelled()
+        for index, _turn in enumerate(self.human_turns):
+            if index:
+                self._wait_paced(paced_seconds)
+            self._hold_if_paused()
+            self.ingest.send_turn()
+            self._sent_turns += 1
+        self._wait_captions(Counter(turn.text for turn in self.human_turns))
+        self.finish()
+        self.wait_settled()
+        return self.collect()
+
+    def _check_cancelled(self):
+        if self._cancelled.is_set():
+            raise ReplayCancelled('replay stopped')
+
+    def _tick(self):
+        """One housekeeping pass shared by every wait loop."""
+        self._check_cancelled()
+        self._ensure_alive()
+        self._pump_ingest()
+        self._keepalive()
+        self._emit_progress()
+
+    def _hold_if_paused(self):
+        """Block while paused, keeping ingest and progress alive."""
+        while not self._resumed.is_set():
+            self._tick()
+            self._resumed.wait(CONTROL_TICK_S)
+
     def _wait_paced(self, seconds: float):
-        deadline = time.monotonic() + seconds
+        remaining = seconds
         while True:
-            self._ensure_alive()
-            self._pump_ingest()
-            self._keepalive()
-            self._emit_progress()
-            remaining = deadline - time.monotonic()
+            self._tick()
+            self._hold_if_paused()
             if remaining <= 0:
                 return
-            time.sleep(min(remaining, 1.0))
+            started = time.monotonic()
+            time.sleep(min(remaining, CONTROL_TICK_S))
+            remaining -= time.monotonic() - started
 
     def finish(self):
         if self.ingest is not None and not self._ingest_ended:
@@ -260,7 +325,7 @@ class ReplayRun:
     def _wait_captions(self, expected: Counter[str]):
         deadline = time.monotonic() + self.options.caption_timeout_s
         while time.monotonic() < deadline:
-            self._ensure_alive()
+            self._tick()
             try:
                 records = read_records(self.advisor_db, self.session_id or '')
             except ResultError:
@@ -269,9 +334,6 @@ class ReplayRun:
                              if record.get('type') == 'human')
             if all(counts[text] >= count for text, count in expected.items()):
                 return
-            self._pump_ingest()
-            self._keepalive()
-            self._emit_progress()
             time.sleep(self.options.poll_s)
         raise ReplayTimeout(
             f'captions did not land: {dict(expected)}; log={self.advisor_log}\n'
@@ -285,14 +347,12 @@ class ReplayRun:
         error_since = None
         session_id = self.session_id or ''
         while True:
-            self._ensure_alive()
+            self._tick()
             try:
                 state = read_session(self.advisor_db, session_id)
                 jobs = read_jobs(self.advisor_db, session_id)
             except ResultError:
                 state, jobs = None, []
-            self._remember_snapshots(jobs)
-            self._emit_progress()
             if state is not None:
                 active = [job for job in jobs if not job.settled]
                 if (state.generation <= state.decided_generation
@@ -310,11 +370,10 @@ class ReplayRun:
                 raise ReplayTimeout(
                     f'decision not settled: {state}; log={self.advisor_log}\n'
                     f'{self._tail()}')
-            self._pump_ingest()
-            self._keepalive()
             time.sleep(self.options.poll_s)
 
     def _remember_snapshots(self, jobs: list[Job]):
+        """Keep the last full snapshot per job; abandoned jobs lose theirs."""
         for job in jobs:
             snapshot = job.snapshot
             if isinstance(snapshot, dict) and isinstance(snapshot.get('captions'), list):
@@ -367,6 +426,7 @@ class ReplayRun:
         jobs = read_jobs(self.advisor_db, self.session_id)
         material = read_material(self.advisor_db, self.session_id)
         records = read_records(self.advisor_db, self.session_id)
+        self._remember_snapshots(jobs)
         jobs = [replace(job, snapshot=self._snapshots.get(job.job_id, job.snapshot))
                 for job in jobs]
         return ReplayResult(

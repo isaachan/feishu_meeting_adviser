@@ -10,6 +10,7 @@ from http.server import ThreadingHTTPServer
 import threading
 import time
 import unittest
+from unittest import mock
 from urllib import error, request
 
 from prompt_studio.stack import PROMPT_FILES, Stack, StackConfig
@@ -82,7 +83,7 @@ class WebIntegrationTests(unittest.TestCase):
         cls.base = f'http://127.0.0.1:{port}'
 
     def tearDown(self):
-        self.app.runner.stop()
+        self.app.runner.shutdown()
 
     def call(self, method: str, path: str, payload=None,
              content_type: str = 'application/json'):
@@ -220,6 +221,72 @@ class WebIntegrationTests(unittest.TestCase):
         status, body = self.call('POST', '/api/run/start',
                                  {'text': SAMPLE, 'paced_seconds': -1})
         self.assertEqual(status, 400, body)
+
+    def test_pause_resume_and_stop_over_http(self):
+        for action in ('pause', 'resume', 'stop'):
+            status, body = self.call('POST', f'/api/run/{action}', {})
+            self.assertEqual(status, 409, (action, body))
+        status, run = self.call('POST', '/api/run/start', {
+            'text': SAMPLE, 'paced_seconds': 30})
+        self.assertEqual(status, 201, run)
+        self.assertEqual((run['sent_turns'], run['total_turns']), (0, 2))
+        run = self.wait_run(lambda item: item['state'] == 'running'
+                            and item['sent_turns'] == 1)
+        status, run = self.call('POST', '/api/run/pause', {})
+        self.assertEqual(status, 200, run)
+        self.assertEqual(run['state'], 'paused')
+        time.sleep(0.6)
+        status, run = self.call('GET', '/api/run')
+        self.assertEqual((run['state'], run['sent_turns']), ('paused', 1))
+        status, body = self.call('POST', '/api/run/pause', {})
+        self.assertEqual(status, 409, body)
+        status, run = self.call('POST', '/api/run/resume', {})
+        self.assertEqual(status, 200, run)
+        self.assertEqual(run['state'], 'running')
+        status, body = self.call('POST', '/api/run/resume', {})
+        self.assertEqual(status, 409, body)
+        status, run = self.call('POST', '/api/run/stop', {})
+        self.assertEqual(status, 200, run)
+        self.assertEqual(run['state'], 'stopping')
+        run = self.wait_run(lambda item: item['state'] == 'stopped')
+        self.assertEqual((run['sent_turns'], run['total_turns']), (1, 2))
+        self.assertIsNone(run['error'])
+        for action in ('pause', 'resume', 'stop'):
+            status, body = self.call('POST', f'/api/run/{action}', {})
+            self.assertEqual(status, 409, (action, body))
+        status, run = self.call('POST', '/api/run/start', {
+            'text': SAMPLE, 'paced_seconds': 0})
+        self.assertEqual(status, 201, run)
+        self.assertEqual((run['sent_turns'], run['total_turns']), (0, 2))
+        run = self.wait_run(lambda item: item['state'] in ('done', 'error'))
+        self.assertEqual(run['state'], 'done', run.get('error'))
+        self.assertEqual((run['sent_turns'], run['total_turns']), (2, 2))
+
+    def test_stop_during_opening_sends_nothing(self):
+        from prompt_studio.replay import ReplayRun
+
+        releasing = threading.Event()
+        real_open = ReplayRun.open
+
+        def slow_open(run):
+            releasing.wait(10)
+            return real_open(run)
+
+        with mock.patch.object(ReplayRun, 'open', slow_open):
+            status, run = self.call('POST', '/api/run/start', {
+                'text': SAMPLE, 'paced_seconds': 0})
+            self.assertEqual(status, 201, run)
+            status, run = self.call('POST', '/api/run/stop', {})
+            self.assertEqual(status, 200, run)
+            self.assertEqual(run['state'], 'stopping')
+            status, body = self.call('PUT', '/api/prompts/agent_prompt.txt',
+                                     {'content': 'x'})
+            self.assertEqual(status, 409, body)
+            releasing.set()
+            run = self.wait_run(lambda item: item['state'] == 'stopped')
+        self.assertEqual(run['sent_turns'], 0)
+        self.assertIsNone(run['error'])
+        self.assertNotIn('网关合成回答', json.dumps(run['result'], ensure_ascii=False))
 
     def test_switch_model_restarts_gateway(self):
         status, config = self.call('POST', '/api/config',

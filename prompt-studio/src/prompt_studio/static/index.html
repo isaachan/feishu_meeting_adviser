@@ -126,6 +126,7 @@
 <script>
 'use strict';
 const $ = (id) => document.getElementById(id);
+const ACTIVE = ['opening', 'running', 'paused', 'stopping'];
 const state = { run: null, prompts: {}, poll: null };
 const THEME_KEY = 'prompt-studio-theme';
 const themeMedia = window.matchMedia
@@ -264,7 +265,7 @@ function jobSummary(job) {
 function renderRun(run) {
   if (!run) return;
   if (run.error) showError(run.error);
-  const active = ['opening', 'running'].includes(run.state);
+  const active = ACTIVE.includes(run.state);
   setBusy(active);
   $('transcript').readOnly = active;
 
@@ -345,7 +346,7 @@ function applyRun(run) {
   $('run-state').textContent = run.state;
   $('run-state').className = `pill ${run.state === 'done' ? 'done'
     : run.state === 'error' ? 'error'
-    : (run.state === 'opening' || run.state === 'running') ? 'running' : ''}`;
+    : ACTIVE.includes(run.state) ? 'running' : ''}`;
   renderRun(run);
 }
 

@@ -95,6 +95,12 @@ def make_handler(app: StudioApp):
                     return self._json(200, app.parse(self._body()))
                 if path == '/api/run/start':
                     return self._json(201, app.start_run(self._body()))
+                if path == '/api/run/pause':
+                    return self._json(200, app.pause_run())
+                if path == '/api/run/resume':
+                    return self._json(200, app.resume_run())
+                if path == '/api/run/stop':
+                    return self._json(200, app.stop_run())
                 if path == '/api/config':
                     return self._json(200, app.set_model(self._body()))
                 raise WebError(404, 'not_found', 'not found')

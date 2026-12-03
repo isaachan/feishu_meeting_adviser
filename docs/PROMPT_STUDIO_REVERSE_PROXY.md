@@ -71,7 +71,7 @@ async function api(path, options) {
 
 1. 从 nginx 主机访问 `http://10.114.64.190:8765/api/health`，确认上游可达。
 2. 打开 `http://meeting-advisor.nioint.com/prompt-studio/`，确认页面加载，配置和提示词数据正常显示。
-3. 请求 `http://meeting-advisor.nioint.com/prompt-studio/api/health`，确认与上游健康接口一致；检查解析、开始重放、读取运行状态、保存提示词（以及使用时的切换模型）的 API 请求均带 `/prompt-studio/` 前缀。
+3. 请求 `http://meeting-advisor.nioint.com/prompt-studio/api/health`，确认与上游健康接口一致；检查解析、开始/暂停/继续/停止重放、读取运行状态、保存提示词（以及使用时的切换模型）的 API 请求均带 `/prompt-studio/` 前缀。
 4. 访问不带尾部 `/` 的 `/prompt-studio`，确认跳转到 `/prompt-studio/`。
 5. 通过反代保存接近 2 MB 的 transcript/scene，确认不出现 nginx 413。
 6. 回归 `/gui/`、`/admin/`、`/oauth/callback` 等现有入口，并确认无关路径仍返回 404。
