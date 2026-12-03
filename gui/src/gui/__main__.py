@@ -4,6 +4,8 @@ import sys
 
 
 def main(argv=None):
+    from .logging_setup import setup_logging
+    setup_logging()
     parser = argparse.ArgumentParser(prog='gui',
                                      description='会参谋采集客户端（GUI）')
     parser.parse_args(argv)

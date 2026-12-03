@@ -76,6 +76,8 @@ class Controller(QObject):
 
     def do_boot(self):
         state = config_mod.load_state(self.store)
+        LOG.info('boot: has_token=%s auto_connect=%s',
+                 state['device_token'] is not None, state['auto_connect'])
         self._connect()
         if state['device_token'] is None:
             self._start_login()
@@ -115,9 +117,10 @@ class Controller(QObject):
         self.flow = LoginFlow(self.client)
         try:
             start = self.flow.begin()
-        except (ApiError, NetworkError):
+        except (ApiError, NetworkError) as exc:
             # 服务器不可达等启动期失败：进登录页给状态与「刷新二维码」重试，
             # 不让 do_boot 在事件循环启动前崩溃。
+            LOG.warning('login start failed: %s', exc)
             self._enter('login')
             self.login_status.emit('暂时连不上服务器，请检查网络后点「刷新二维码」重试')
             return None
@@ -137,6 +140,7 @@ class Controller(QObject):
             self._start_login()  # regenerate the QR automatically
             self.login_status.emit('二维码已过期，已自动换新，请重新扫码')
         elif event['state'] == 'completed':
+            LOG.info('login completed')
             config_mod.save_device_token(self.store, event['device_token'])
             self.token = event['device_token']
             self.flow = None
@@ -155,14 +159,19 @@ class Controller(QObject):
             snapshot = normalize_sessions(payload)
         except ApiError as exc:
             if exc.code == 'bad_token':
+                LOG.warning('device token rejected; returning to login')
                 self.do_stop_capture()
                 config_mod.clear_device_token(self.store)
                 self.token = None
                 self._start_login()
                 return None
+            if not self.offline:
+                LOG.warning('session poll failed: %s', exc)
             self._set_offline(True)
             return None
-        except NetworkError:
+        except NetworkError as exc:
+            if not self.offline:
+                LOG.warning('session poll failed: %s', exc)
             self._set_offline(True)
             return None
         self._set_offline(False)
@@ -239,6 +248,7 @@ class Controller(QObject):
             self.job = None
             self.capture_finished.emit({'error': '连接失败，请检查系统权限'})
             return None
+        LOG.info('capture started')
         self._enter('capturing')
         self.capture_started.emit(session_item)
         return job
@@ -256,6 +266,8 @@ class Controller(QObject):
         self.capture_stats.emit(stats)
         if job.finished:
             result = job.result
+            LOG.info('capture finished exit_code=%s',
+                     result.get('exit_code') if isinstance(result, dict) else result)
             self.job = None
             if self.token is not None:
                 self._enter('listing')
@@ -274,6 +286,7 @@ class Controller(QObject):
     def _set_offline(self, value):
         if value != self.offline:
             self.offline = value
+            LOG.info('network %s', 'offline' if value else 'online')
             self.offline_changed.emit(value)
 
     # -- async wrappers (UI threads; queued back via signals) -----------------
@@ -284,7 +297,7 @@ class Controller(QObject):
                 try:
                     work()
                 except Exception:  # noqa: BLE001  (worker thread; UI stays alive)
-                    pass
+                    LOG.exception('background task failed')
         threading.Thread(target=guarded, daemon=True).start()
 
 
@@ -363,6 +376,7 @@ class MainWindow(QMainWindow):
             if platforms.close_while_capturing() == 'block':
                 self.dashboard_page.set_error('请先断开连接，再关闭窗口')
             else:
+                LOG.info('window hidden to tray while capturing')
                 self.hide()
                 self._after_hide()
         else:
@@ -443,6 +457,7 @@ class MainWindow(QMainWindow):
             QMessageBox.StandardButton.No)
         if answer != QMessageBox.StandardButton.Yes:
             return False
+        LOG.info('quit requested while capturing; stopping capture')
         self._quit_pending = True
         self._quit_ticks = 0
         self.controller.do_stop_capture()
@@ -458,6 +473,7 @@ class MainWindow(QMainWindow):
             self._close_and_quit()
 
     def _close_and_quit(self):
+        LOG.info('quitting')
         if self._app is not None:
             self._app.quit()
 
@@ -561,6 +577,9 @@ class MainWindow(QMainWindow):
 
 def run(argv=None):
     import sys
+    from .logging_setup import setup_logging
+    setup_logging()
+    LOG.info('gui starting')
     app = QApplication(sys.argv if argv is None else argv)
     app.setWindowIcon(brand_icon())
     controller = Controller(config_mod.default_store())
@@ -568,7 +587,9 @@ def run(argv=None):
     window.resize(*LOGIN_WINDOW_SIZE)
     window.show()
     controller.do_boot()
-    return app.exec()
+    code = app.exec()
+    LOG.info('gui exited code=%s', code)
+    return code
 
 
 def main(argv=None):

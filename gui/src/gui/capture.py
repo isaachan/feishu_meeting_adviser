@@ -5,6 +5,7 @@ thread, clean stream_end stop (or interrupt on quit), exit-code classification
 (0 clean / 2 auth / 3 unrecoverable / 130 interrupt). The UI layer polls
 stats() and notices completion via state -> 'stopped'.
 """
+import logging
 import threading
 import time
 from pathlib import Path
@@ -18,6 +19,8 @@ from . import platforms
 
 EXIT_OK, EXIT_ARGS, EXIT_CONN, EXIT_INTERRUPT = 0, 2, 3, 130
 ARGS_KEYS = ('session', 'event', 'url', 'token')
+
+LOG = logging.getLogger(__name__)
 
 
 def default_source_factory(mic_enabled: bool):
@@ -72,6 +75,8 @@ class CaptureJob:
         subscriber = session.subscribe()
         pump_stop = threading.Event()
         self.state = 'running'
+        LOG.info('capture job started session=%s sources=%s',
+                 self.session_id, [source.source_id for source in sources])
 
         def pump(item):
             if not isinstance(item, (AudioFrame, SourceEvent)):
@@ -115,6 +120,7 @@ class CaptureJob:
                     time.sleep(self._poll_interval)
             except Exception as exc:
                 failed = str(exc)
+                LOG.exception('capture runner failed session=%s', self.session_id)
             finally:
                 # Stop the hardware and drain CaptureSession writers before
                 # stream_end. Otherwise a mic can keep recording while the
@@ -124,6 +130,8 @@ class CaptureJob:
                 except Exception as exc:
                     summary = {}
                     failed = failed or str(exc)
+                    LOG.exception('capture session stop failed session=%s',
+                                  self.session_id)
                 if self._interrupted.is_set():
                     for uplink in started_uplinks:
                         uplink.stop_interrupt()
@@ -156,10 +164,14 @@ class CaptureJob:
             exit_code = failed[0] if failed else EXIT_OK
         self.result = {'session_id': self.args['session'], 'exit_code': exit_code,
                        'sources': sources, 'summary': summary, 'error': error}
+        LOG.info('capture job finished session=%s exit_code=%s error=%s',
+                 self.args['session'], exit_code, error)
         self.state = 'stopped'
         self._finished.set()
 
     def request_stop(self, *, interrupt=False):
+        LOG.info('capture stop requested session=%s interrupt=%s',
+                 self.session_id, interrupt)
         if interrupt:
             self._interrupted.set()
         self._stop.set()
