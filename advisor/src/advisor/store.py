@@ -763,10 +763,18 @@ class SessionStore:
     def source_row(self, session_id, source):
         return self.ingest.source_row(session_id, source)
 
-    def source_ack(self, session_id, source, sequence, *, now=None):
-        """Advance the durable cursor; control messages do not refresh audio idle."""
+    def source_ack(self, session_id, source, sequence, *, now=None, audio=False):
+        """Advance the durable cursor.
+
+        ``audio=True`` also advances the persisted audio-idle clock in the same
+        transaction: only an accepted binary frame may refresh it, so control
+        messages keep the default ``audio=False``. The ingest loop calls this
+        once per ACK window instead of writing activity on every frame.
+        """
         moment = time.time() if now is None else now
         with self.unit_of_work() as tx:
+            if audio:
+                tx.sessions.record_audio(session_id, now=moment)
             return tx.ingest.advance_source(
                 session_id, source, sequence, now_ns=int(moment * 1_000_000_000))
 

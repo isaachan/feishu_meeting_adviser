@@ -364,12 +364,6 @@ class _Connection:
         if sequence <= self.acked or sequence <= self.last_seq:
             self.server.dropped_frames += 1  # idempotent drop of overlap
             return
-        try:
-            self.store.record_audio_at(self.session_id, now=self.server.clock())
-        except StorageError:
-            phase = self.store.require_session(self.session_id)['phase']
-            raise IngestError('session_paused' if phase == 'paused' else 'session_ended',
-                              f'session is {phase}') from None
         self.last_seq = sequence
         await self._sink().feed(pcm)
         self.acked = sequence
@@ -385,7 +379,10 @@ class _Connection:
                      self.server.dropped_frames)
         if (self.since_ack >= self.server.ack_every_frames
                 or now - self.last_ack_at >= self.server.ack_interval_s):
-            self.store.source_ack(self.session_id, self.source, sequence)
+            # Coalesce the audio-idle refresh and the durable cursor into one
+            # ACK-window transaction; ACK only after that write commits.
+            self.store.source_ack(self.session_id, self.source, sequence,
+                                  now=self.server.clock(), audio=True)
             await self.send({'type': 'ack', 'sequence': sequence})
             self.since_ack = 0
             self.last_ack_at = now

@@ -221,6 +221,43 @@ class HappyPathTests(IngestBase):
         self.assertEqual(len(sink.frames), 2)
 
 
+class ActivityClockTests(IngestBase):
+    def wait_for(self, predicate, timeout=2.0):
+        deadline = time.monotonic() + timeout
+        while not predicate() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertTrue(predicate())
+
+    def test_activity_is_coalesced_into_ack_window(self):
+        ws = self.client()
+        self.send(ws, self.start_payload())
+        self.recv(ws)
+        sink = self.factory.sinks[0]
+        created_at = self.store.require_session(self.session_id)['last_audio_at']
+        self.send(ws, frame(1))
+        self.wait_for(lambda: len(sink.frames) == 1)
+        # Below the ACK window: the frame reached STT but no durable write.
+        self.assertEqual(self.store.require_session(self.session_id)['last_audio_at'],
+                         created_at)
+        self.send(ws, frame(2))
+        self.assertEqual(json.loads(self.recv(ws))['sequence'], 2)
+        self.assertGreater(self.store.require_session(self.session_id)['last_audio_at'],
+                           created_at)
+        self.close(ws)
+
+    def test_control_messages_do_not_advance_activity(self):
+        ws = self.client()
+        self.send(ws, self.start_payload())
+        self.recv(ws)
+        sink = self.factory.sinks[0]
+        created_at = self.store.require_session(self.session_id)['last_audio_at']
+        self.send(ws, json.dumps({'type': 'gap'}))
+        self.wait_for(lambda: sink.gaps == 1)
+        self.assertEqual(self.store.require_session(self.session_id)['last_audio_at'],
+                         created_at)
+        self.close(ws)
+
+
 class StreamEndHandshakeTests(IngestBase):
     def test_tail_final_is_stored_before_source_is_drained(self):
         self.factory.tail = '收尾句'
