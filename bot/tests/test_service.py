@@ -244,6 +244,77 @@ class BotServiceTests(unittest.TestCase):
         snapshot = self.store.context(self.bot.scope("ou_A"))[1]
         self.assertEqual(snapshot["items"][0]["allowed"], [])
 
+    def test_join_result_adds_stop_button_to_source_card(self):
+        message = self.say()
+        button = message.view["items"][0]["actions"][0]
+        self.click(button)
+        self.bot.process_once()
+        self.advisor.notifications = [
+            {
+                "uuid": "n-join",
+                "recipient": "ou_A",
+                "kind": "operation.succeeded",
+                "payload": json.dumps(
+                    {
+                        "operation_id": self.advisor.calls[0][0],
+                        "action": "join",
+                        "arguments": {
+                            "meeting_no": "123456789",
+                            "instance_key": "occurrence-0",
+                        },
+                        "result": {"session_id": "s-new", "phase": "running"},
+                    }
+                ),
+            }
+        ]
+        self.bot.poll_once()
+        self.assertEqual(len(self.transport.updates), 1)
+        item = self.transport.updates[0][1].view["items"][0]
+        self.assertIn("入会成功", item["text"])
+        self.assertEqual(
+            [a["label"] for a in item["actions"]], ["停止会参谋", "申请订阅"]
+        )
+        self.assertEqual(item["actions"][0]["arguments"], {"session_id": "s-new"})
+
+    def test_end_result_restores_join_button_on_source_card(self):
+        self.advisor.sessions = [
+            {
+                "session_id": "s-live",
+                "title": "会议0",
+                "meeting_no": "123456789",
+                "phase": "running",
+                "instance_key": "occurrence-0",
+            }
+        ]
+        message = self.say()
+        stop = message.view["items"][0]["actions"][0]
+        self.click(stop)
+        self.bot.process_once()
+        self.advisor.notifications = [
+            {
+                "uuid": "n-end",
+                "recipient": "ou_A",
+                "kind": "operation.succeeded",
+                "payload": json.dumps(
+                    {
+                        "operation_id": self.advisor.calls[0][0],
+                        "action": "end",
+                        "arguments": {"session_id": "s-live"},
+                        "result": {"session_id": "s-live", "phase": "draining"},
+                    }
+                ),
+            }
+        ]
+        self.bot.poll_once()
+        item = self.transport.updates[-1][1].view["items"][0]
+        self.assertEqual(
+            [a["label"] for a in item["actions"]], ["入会", "申请订阅"]
+        )
+        self.assertEqual(
+            item["actions"][0]["arguments"],
+            {"meeting_no": "123456789", "instance_key": "occurrence-0"},
+        )
+
     def test_status_card_stop_button_uses_shared_confirm_copy(self):
         self.model.intent = Intent("status")
         message = self.say("现在怎么样")

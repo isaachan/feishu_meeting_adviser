@@ -191,3 +191,15 @@ class BotDialogueIntegrationTests(unittest.TestCase):
         self.wait_card("操作结果")
         phase = bed.advisor_db_read("SELECT phase FROM sessions")[0][0]
         self.assertIn(phase, ("draining", "ended"))
+        # 来源卡片随结果原地更新：入会后补「停止会参谋」，停止后恢复「入会」。
+        self.assertTrue(wait_until(lambda: len(bed.bus.updates) >= 2), bed.bus.updates)
+        joined = bed.bus.updates[0][1].view["items"][0]
+        self.assertIn("入会成功", joined["text"])
+        self.assertEqual(
+            [a["label"] for a in joined["actions"]], ["停止会参谋", "申请订阅"]
+        )
+        stopped = bed.bus.updates[-1][1].view["items"][0]
+        self.assertIn("操作结果", stopped["text"])
+        self.assertEqual(
+            [a["label"] for a in stopped["actions"]], ["入会", "申请订阅"]
+        )

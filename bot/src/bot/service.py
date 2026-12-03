@@ -674,6 +674,7 @@ class BotService:
             replacement = json.loads(old["view"])
             args = payload.get("arguments", {})
             name = payload.get("action")
+            result = payload.get("result") or {}
             updated = False
             for item in replacement.get("items", []):
                 matching = [
@@ -682,10 +683,15 @@ class BotService:
                     if a["action"] == name and a.get("arguments") == args
                 ]
                 if matching:
+                    original = {
+                        a["action"]: a.get("arguments", {})
+                        for a in item.get("actions", [])
+                    }
                     item["text"] += "\n**" + card["title"] + "**\n" + card["text"]
                     item["actions"] = [
                         a for a in item["actions"] if a["action"] not in WRITES
                     ]
+                    self._rearm_source_item(item, name, original, result, context)
                     updated = True
             if not updated:
                 replacement = view(card["title"], card["text"])
@@ -699,6 +705,48 @@ class BotService:
                 LOG.warning(
                     "source card update failed; result notification remains authoritative"
                 )
+
+    def _rearm_source_item(self, item, name, original, result, context):
+        """After a join/end result, keep the meeting item actionable: a joined
+        item gains 停止会参谋, a stopped item regains 入会 for the same window."""
+        if not result:
+            return
+        actions = []
+        if name == "join" and result.get("session_id") and result.get(
+            "phase", "running"
+        ) in ("running", "paused"):
+            actions.append(
+                action(
+                    "停止会参谋",
+                    "end",
+                    {"session_id": result["session_id"]},
+                    danger=True,
+                    confirm_title=STOP_CONFIRM_TITLE,
+                    confirm_text=STOP_CONFIRM_TEXT,
+                )
+            )
+        if name == "end" and result.get("session_id"):
+            join_arguments = self._rejoin_arguments(
+                context.get("scope", ""), result["session_id"]
+            )
+            if join_arguments:
+                actions.append(action("入会", "join", join_arguments))
+        subscribe = original.get("subscribe")
+        if subscribe:
+            actions.append(action("申请订阅", "subscribe", subscribe))
+        item["actions"] = actions + item["actions"]
+
+    def _rejoin_arguments(self, scope, session_id):
+        _, snapshot, _ = self.store.context(scope)
+        for item in (snapshot or {}).get("items", []):
+            arguments = item.get("arguments") or {}
+            if not isinstance(arguments, dict):
+                continue
+            end = arguments.get("end")
+            join = arguments.get("join")
+            if isinstance(end, dict) and end.get("session_id") == session_id:
+                return join if isinstance(join, dict) else None
+        return None
 
     def poll_once(self):
         if self.transport is None:
