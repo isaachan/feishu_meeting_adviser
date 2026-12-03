@@ -21,6 +21,7 @@ if ($LASTEXITCODE -ne 0) { throw "Dependency installation failed" }
     --specpath "$gui\build" `
     --collect-all process_audio_capture --collect-all soundcard `
     --collect-all uiautomation --collect-all keyring `
+    --copy-metadata gui `
     --hidden-import recorder.audio.windows_loopback `
     --hidden-import recorder.audio.windows_mic `
     --hidden-import recorder.audio.windows_mute `
