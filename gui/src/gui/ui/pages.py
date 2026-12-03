@@ -6,6 +6,8 @@ from PySide6.QtGui import QColor, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (QCheckBox, QDialog, QHBoxLayout, QLabel,
                                QLineEdit, QPushButton, QVBoxLayout, QWidget)
 
+from ..config import DEFAULT_SERVER_URL
+
 BASE_STYLE = '''
     QWidget { background: #f7f8fa; color: #263242; font-size: 14px; }
     QLabel { background: transparent; }
@@ -43,7 +45,7 @@ class SettingsPage(QWidget):
         layout.setSpacing(16)
         layout.addWidget(QLabel('服务器'))
         self.url_edit = QLineEdit()
-        self.url_edit.setPlaceholderText('http://meeting-advisor.nioint.com')
+        self.url_edit.setPlaceholderText(DEFAULT_SERVER_URL)
         layout.addWidget(self.url_edit)
         self.auto_checkbox = QCheckBox('发现会话后自动连接')
         layout.addWidget(self.auto_checkbox)

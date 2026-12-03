@@ -1,6 +1,6 @@
 # 部署 · 节点与基线（v0.5 草案）
 
-> **生产实施更新（2026-11-16）**：服务器为 Ubuntu `10.132.67.11`，对外域名 `meeting-advisor.nioint.com`；OAuth、提交页面、GUI 和 admin-site 暂用 HTTP/域名，运维台通过 `http://meeting-advisor.nioint.com/admin` 访问，需飞书 OAuth 登录，且仅 `ADMIN_USERS` 白名单内的 `user_id` 可进入。systemd 管理六个服务，具体操作以本文末 §7 为准；下文原 HTTPS、五个服务的设计基线在首期以此更新为准。
+> **生产部署**：主服务留在 Ubuntu `10.132.67.11`，运维台入口为 `http://meetingadvisor-admin.nioint.com/`，需飞书 OAuth 和 `ADMIN_USERS` 白名单。官网与 Prompt Studio 在另一台机器上共用 `http://meetingadvisor.nioint.com`。两个域名均为公司内网 HTTP；实际操作以 §7 为准。
 
 状态：设计基线。组件职责见 [ARCHITECTURE](ARCHITECTURE.md)。
 修订：v0.3 将 bot 与 OAuth 鉴权服务从 advisor 拆出，连同 advisor 共三个**独立部署节点**（v0.2 曾为 advisor 子系统）；v0.4 评审修订：v1 最简网络基线——后端不接公网，ingest 走受信网络明文 ws，auth 内部 API 仅 advisor 调用（bot 不直连）；**v0.5（2026-11-12）**：advisor 新增第三个对外入口 `/gui/*`（HTTPS 反代，gui 客户端用，CONTRACT_ADVISOR_API §8），组织者 laptop 承载增加 gui，凭据面新增 device_token。
@@ -90,7 +90,7 @@ bot 无业务持久状态（重启丢失的仅 IM 去重缓存，飞书事件重
 
 - 服务器 `10.132.67.11`，代码放在部署用户的 `$HOME/feishu_meeting_advisor`。以该用户执行下列命令；需有 sudo/systemd 权限。六个服务使用该 Linux 用户运行，因而可使用该用户已有的 noam、OpenCode 登录凭据和模型文件。
 - 安装 Python 3.11+、`python3-venv`、pip 所需构建环境、curl、git 和 nginx；服务器需能安装各模块 Python 依赖。确认模型目录、noam 和 OpenCode 在该用户下可用。OpenCode 默认读取该用户的 `~/.local/share/opencode/auth.json`，也可通过 `OPENCODE_AUTH` 指定。
-- 飞书后台 OAuth 回调设置为 **`http://meeting-advisor.nioint.com/oauth/callback`**，需与 `PUBLIC_BASE_URL` 拼出的地址完全一致。确保浏览器及手机可访问服务器端口 80，laptop 可访问 8400；admin-site 经 nginx `/admin` 访问，无需对外开放 8390；`prod.env` 必须配置 `ADMIN_USERS`（逗号分隔的飞书 `user_id`），否则 admin-site 拒绝启动。
+- 切换前在飞书生产应用「安全设置 → 重定向 URL」添加 **`http://meetingadvisor-admin.nioint.com/oauth/callback`**。`/oauth/admin/callback` 是授权成功后的站内跳转，无需登记。Bot 消息订阅和卡片回传仍走长连接。确保浏览器和扫码手机可访问端口 80，采集客户端可访问 8400；admin-site 无需对外开放 8390。
 - 拷贝并编辑配置（填写真实的飞书凭据及三个绝对路径）：
 
 ```bash
@@ -98,7 +98,7 @@ cp scripts/prod.env.example scripts/prod.env
 chmod 600 scripts/prod.env
 ```
 
-`scripts/prod.env` 是 shell 格式，仅保存可信的配置内容，不提交 Git。按需设置 `JIRA_URL`、`OPENCODE_MODEL`、`OPENCODE_AUTH`、`OPENCODE_PROVIDER_CONFIG`、`SKILLS_DIR`；更换 LLM 模型的完整步骤、验证与回滚见 [PROD_MODEL_SWITCH](PROD_MODEL_SWITCH.md)。将已有 `prod.env` 的 `PUBLIC_BASE_URL`、`INGEST_URL` 改为域名值（参见 `prod.env.example`）；admin-site 固定监听 localhost，旧的 `ADMIN_HOST` 可删除；新增必填 `ADMIN_USERS`（运维台登录白名单，逗号分隔飞书 `user_id`），会话保存在 admin-site 内存中，绝对有效期默认 48 小时（可用 `--session-ttl-s` 覆盖），进程重启后需重新登录。默认真实模型 `REMOTE_BACKEND=opencode`；如需先验收假模型，可暂设 `fake`。GUI 的服务器地址填写 `http://meeting-advisor.nioint.com`。
+`scripts/prod.env` 是 shell 格式，仅保存可信的配置内容，不提交 Git。按需设置 `JIRA_URL`、`OPENCODE_MODEL`、`OPENCODE_AUTH`、`OPENCODE_PROVIDER_CONFIG`、`SKILLS_DIR`；更换 LLM 模型的步骤见 [PROD_MODEL_SWITCH](PROD_MODEL_SWITCH.md)。将已有 `prod.env` 的 `PUBLIC_BASE_URL`、`INGEST_URL` 更新为 `prod.env.example` 中的新地址。`ADMIN_USERS` 为必填的运维台白名单（逗号分隔飞书 `user_id`）；会话保存在内存中，默认有效期 48 小时，重启后需重新登录。默认真实模型 `REMOTE_BACKEND=opencode`；如需先验收假模型，可暂设 `fake`。已保存旧地址的 GUI 客户端需手动改为 `http://meetingadvisor-admin.nioint.com` 并重新登录。
 
 ### 7.2 部署、停止与升级
 
@@ -119,16 +119,22 @@ scripts/prod-down.sh --drain --timeout 600
 
 | 入口/服务 | 监听与访问 |
 |---|---|
-| nginx | `80`；仅转发 `/oauth/callback`、`/nsdp/submit`、`/jira/submit`、`/gui/` 和 `/admin/`；`/admin` 重定向到 `/admin/` |
-| advisor ingest | `0.0.0.0:8400`；默认下发 `ws://meeting-advisor.nioint.com:8400/ingest` |
-| admin-site | `127.0.0.1:8390`（nginx 反代）；浏览器 `http://meeting-advisor.nioint.com/admin`，飞书 OAuth 登录 + `ADMIN_USERS` 白名单 |
+| nginx | `80`；根路径交给运维台，另有 `/oauth/callback`、`/oauth/admin/callback`、`/nsdp/submit`、`/jira/submit`、`/gui/` 和 `/logs/` 路由 |
+| advisor ingest | `0.0.0.0:8400`；默认下发 `ws://meetingadvisor-admin.nioint.com:8400/ingest` |
+| admin-site | `127.0.0.1:8390`（nginx 反代）；浏览器 `http://meetingadvisor-admin.nioint.com/`，飞书 OAuth 登录 + `ADMIN_USERS` 白名单 |
 | auth、advisor API、STT、STT health、gateway | 分别为 localhost 的 `8381`、`8380`、`8392`、`8393`、`8377` |
 
 数据在 `data/prod/`，日志在 `data/prod/logs/`（自 T20 起为**每行一个 JSON 对象**，字段契约见 [LOGGING](LOGGING.md) §2），admin-site 从该目录读取六个服务日志并渲染为可读行。服务状态也可用 `systemctl status meeting-advisor@advisor` 查看；启动器故障可用 `journalctl -u meeting-advisor@advisor` 排查。日志文件由 logrotate 轮转（daily / 200MB / 保留 14 份 / copytruncate，随日志平台安装）；备份 advisor 数据库和 auth 凭据时先停服务，并保护备份文件。
 
 各服务初始版本均为 `0.1.0`，版本唯一来源为对应组件的 `pyproject.toml`。修改组件时递增其版本，提交后重新部署；`prod-up.sh` 会打印每个服务的已安装版本，也可执行例如 `.venv-prod/advisor/bin/advisor --version`。`deployed-commit` 与版本一起用于定位部署代码。共享内核 `meeting-shared` 的版本在 `shared/pyproject.toml` 独立维护；它与服务同批安装，无需在服务里锁版本。
 
-切换域名时，修改已有 `scripts/prod.env` 的 `PUBLIC_BASE_URL` 和 `INGEST_URL`，同步更新飞书回调配置及 GUI 服务器地址，停机后重新部署；需要 HTTPS 时还需配置 nginx TLS 和证书，并同步更新客户端地址。
+切换后走查 GUI 扫码、运维台登录、入会采集、Bot 卡片交互和日志入口。若已运行日志平台，使用现有日志平台脚本重启，让 OpenObserve 读取新的 `PUBLIC_BASE_URL`。验收后可下线旧 DNS 和飞书旧回调。
+
+### 7.4 官网与 Prompt Studio
+
+将内网 DNS `meetingadvisor.nioint.com` 指向官网服务器。在该服务器通过 `scripts/prompt-studio-up.sh` 部署 Studio（已有 `scripts/prompt-studio.env` 时，确认 `PROMPT_STUDIO_HOST=127.0.0.1`），再执行 `scripts/official-site-up.sh`。官网脚本发布静态文件到 `/var/www/meetingadvisor` 并维护 `meetingadvisor-official` nginx 配置，不重启 Studio 或生产服务。若 Studio 改了端口，执行官网脚本时传入相同的 `PROMPT_STUDIO_PORT`。
+
+验收：打开 `http://meetingadvisor.nioint.com/` 检查页面和静态资源，打开 `http://meetingadvisor.nioint.com/prompt-studio/` 检查页面、`/prompt-studio/api/health` 和重放。详见 [Studio 反代说明](PROMPT_STUDIO_REVERSE_PROXY.md)。
 
 
 ## Bot 对话改版部署补充（2026-11-30）
@@ -142,7 +148,7 @@ scripts/prod-down.sh --drain --timeout 600
 同机新增两个 systemd 单元 `meeting-logs@openobserve` / `meeting-logs@vector`，由 `scripts/logs-up.sh` / `logs-down.sh` 管理，**独立于 §7.2 的应用发布**（`prod-up.sh` / `prod-down.sh` 不碰它们，发布期间日志照常采集）。服务器不能访问 GitHub Release，二进制在笔记本下载后 scp 到 `data/prod/dist/`；完整步骤、字段契约、运维与排查见 [LOGGING.md](LOGGING.md)。
 
 - `prod.env` 新增 `OPENOBSERVE_ROOT_EMAIL` / `OPENOBSERVE_ROOT_PASSWORD`（首次启动创建 OpenObserve root 用户；admin-site 与 Vector 复用），可选 `OPENOBSERVE_RETENTION_DAYS`（默认 60）。
-- nginx 配置（由 `prod-up.sh` 生成）新增 `location /logs/`：浏览器访问 `http://meeting-advisor.nioint.com/logs/`（OpenObserve 以 `ZO_BASE_URI=/logs` 运行，`/logs/healthz`、`/logs/api/...` 同在前缀下）。
+- nginx 配置（由 `prod-up.sh` 生成）提供 `location /logs/`：浏览器访问 `http://meetingadvisor-admin.nioint.com/logs/`（OpenObserve 以 `ZO_BASE_URI=/logs` 运行，`/logs/healthz`、`/logs/api/...` 同在前缀下）。
 - 二进制务必选 musl 构建（OpenObserve 的 glibc 构建要求 glibc ≥ 2.39）；Mac 工作机的 `data/prod/dist/` 已放好 Vector 0.63.0 + OpenObserve v1.2.0 及 SHA256，`scripts/logs-rehearsal.sh` 可先在本机 Docker 里预演整条链路。
 - 首次上线顺序：① scp 二进制、补 `prod.env`、`scripts/logs-up.sh`（现有纯文本日志立即可检索，应用不用重启）；② 按 §7.2 发布应用（JSON 日志、`/logs/` 反代、运维台「下载日志」按钮）。
 - 运维台新增「下载日志」：按会话打包全部服务日志 + transcript/timings + 时间窗内 warning/error 上下文（`?window=1` 带全部上下文）。

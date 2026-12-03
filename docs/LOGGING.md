@@ -104,7 +104,7 @@ scripts/logs-up.sh                         # 幂等：装 unit/logrotate、起�
 
 ### 4.4 发布应用（JSON 日志 + nginx `/logs/` + 运维台下载）
 
-按 [DEPLOYMENT](DEPLOYMENT.md) §7.2 常规流程：`scripts/prod-down.sh [--drain]` → 更新 commit → `scripts/prod-up.sh`。本次发布的 nginx 配置新增 `location /logs/`（WebSocket 透传），之后浏览器访问 `http://meeting-advisor.nioint.com/logs/`，用 `OPENOBSERVE_ROOT_EMAIL/PASSWORD` 登录；运维台会话表出现「下载日志」按钮。
+按 [DEPLOYMENT](DEPLOYMENT.md) §7.2 常规流程：`scripts/prod-down.sh [--drain]` → 更新 commit → `scripts/prod-up.sh`。nginx 提供 `location /logs/`（WebSocket 透传），浏览器访问 `http://meetingadvisor-admin.nioint.com/logs/`，用 `OPENOBSERVE_ROOT_EMAIL/PASSWORD` 登录；运维台会话表提供「下载日志」按钮。
 
 ### 4.5 验收清单
 

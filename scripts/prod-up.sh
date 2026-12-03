@@ -54,15 +54,10 @@ server {
     server_name $PUBLIC_HOST;
     access_log off;
     location = /oauth/callback { proxy_pass http://127.0.0.1:8381; }
+    location = /oauth/admin/callback { proxy_pass http://127.0.0.1:8390/oauth/callback; }
     location = /nsdp/submit { proxy_pass http://127.0.0.1:8381; }
     location = /jira/submit { proxy_pass http://127.0.0.1:8381; }
     location /gui/ { proxy_pass http://127.0.0.1:8380; }
-    location = /admin { return 301 /admin/; }
-    location /admin/ {
-        proxy_pass http://127.0.0.1:8390/;
-        proxy_buffering off;
-        proxy_read_timeout 1h;
-    }
     location = /logs { return 301 /logs/; }
     location /logs/ {
         proxy_pass http://127.0.0.1:5080;
@@ -73,16 +68,11 @@ server {
         proxy_set_header X-Forwarded-Proto \$scheme;
         proxy_read_timeout 1h;
     }
-    location = /prompt-studio { return 301 /prompt-studio/; }
-    location ^~ /prompt-studio/ {
-        proxy_pass http://10.114.64.190:8765/;
-        client_max_body_size 3m;
-        proxy_set_header Host \$host;
-        proxy_set_header X-Forwarded-Host \$host;
-        proxy_set_header X-Forwarded-Proto \$scheme;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+    location / {
+        proxy_pass http://127.0.0.1:8390;
+        proxy_buffering off;
+        proxy_read_timeout 1h;
     }
-    location / { return 404; }
 }
 EOF
 sudo install -m 644 "$unit" /etc/systemd/system/meeting-advisor@.service

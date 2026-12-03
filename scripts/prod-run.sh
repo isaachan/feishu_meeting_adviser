@@ -12,7 +12,7 @@ export NO_PROXY="$no_proxy"
 case "$1" in
   auth)
     exec >>"$DATA/logs/auth.log" 2>&1
-    exec "$VENV/bin/auth" serve --host 127.0.0.1 --port 8381 --data-dir "$DATA/auth" --base-url "$PUBLIC_BASE_URL" ;;
+    exec "$VENV/bin/auth" serve --host 127.0.0.1 --port 8381 --data-dir "$DATA/auth" --base-url "$PUBLIC_BASE_URL" --admin-callback-url "${PUBLIC_BASE_URL%/}/oauth/admin/callback" ;;
   stt-server)
     exec >>"$DATA/logs/stt.log" 2>&1
     exec "$VENV/bin/stt-server" serve --host 127.0.0.1 --port 8392 --health-port 8393 --auth none --model-dir "$STT_MODEL_DIR" ;;
@@ -32,6 +32,6 @@ case "$1" in
     exec "$VENV/bin/bot" serve --advisor-url http://127.0.0.1:8380 --database "$DATA/bot/dialogue.sqlite3" ;;
   admin-site)
     exec >>"$DATA/logs/admin-site.log" 2>&1
-    exec "$VENV/bin/admin-site" serve --advisor-url http://127.0.0.1:8380 --auth-url http://127.0.0.1:8381 --public-prefix /admin --logs-dir "$DATA/logs" --openobserve-url http://127.0.0.1:5080/logs --openobserve-org default --host 127.0.0.1 --port 8390 ;;
+    exec "$VENV/bin/admin-site" serve --advisor-url http://127.0.0.1:8380 --auth-url http://127.0.0.1:8381 --logs-dir "$DATA/logs" --openobserve-url http://127.0.0.1:5080/logs --openobserve-org default --host 127.0.0.1 --port 8390 ;;
   *) exit 2 ;;
 esac

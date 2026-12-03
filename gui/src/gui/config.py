@@ -14,7 +14,7 @@ KEY_AUTO_CONNECT = 'auto_connect'
 KEY_TRAY_HINT_SHOWN = 'tray_hint_shown'
 
 # 首开免配置：未显式保存过地址时使用的默认会参谋服务器（docs/DEPLOYMENT.md）。
-DEFAULT_SERVER_URL = 'http://meeting-advisor.nioint.com'
+DEFAULT_SERVER_URL = 'http://meetingadvisor-admin.nioint.com'
 
 
 class MemoryConfigStore:

@@ -1,20 +1,20 @@
 """Log platform guards: one byte-identical jsonlog per service, wired into every CLI;
 deploy scripts render a self-consistent OpenObserve + Vector setup."""
 import os
-from pathlib import Path
 import re
 import shlex
 import subprocess
 import tempfile
 import tomllib
 import unittest
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SERVICES = {'advisor': 'advisor', 'bot': 'bot', 'auth': 'auth', 'stt-server': 'stt_server',
             'llm-gateway': 'llm_gateway', 'admin-site': 'admin_site'}
 SCRIPTS = ROOT / 'scripts'
 RENDER_ENV = {'ROOT': '/srv/meeting', 'user': 'ops', 'group': 'ops', 'home': '/home/ops',
-              'PUBLIC_HOST': 'meeting-advisor.nioint.com'}
+              'PUBLIC_HOST': 'meetingadvisor-admin.nioint.com'}
 
 
 def heredoc(script, target):
@@ -29,7 +29,7 @@ def render(body):
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp) / 'rendered'
         command = f'cat >{shlex.quote(str(out))} <<EOF\n{body}\nEOF\n'
-        result = subprocess.run(['bash', '-uc', command], capture_output=True, text=True,
+        result = subprocess.run(['bash', '-uc', command], check=False, capture_output=True, text=True,
                                 env=dict(os.environ, **RENDER_ENV), timeout=10)
         if result.returncode != 0:
             raise AssertionError(result.stderr)
@@ -99,7 +99,7 @@ class LogPlatformScriptTests(unittest.TestCase):
                          ('character_delimited', ','))
         self.assertNotIn('payload_prefix', sink)
         run = (SCRIPTS / 'logs-run.sh').read_text()
-        rendered = re.search(r'for name in (.*?); do', run, re.S).group(1).split()
+        rendered = re.search(r'for name in (.*?); do', run, re.DOTALL).group(1).split()
         self.assertEqual(set(re.findall(r'@([A-Z_]+)@', code)) - set(rendered), set())
         for name in rendered:
             self.assertTrue(re.search(rf'\b{name}=', run) or '"${' + name + ':?}"' in run, name)

@@ -4,7 +4,7 @@
 
 ## 1. 入口与登录
 
-- 地址：`http://meeting-advisor.nioint.com/logs/`（只能在内网/VPN 访问）。
+- 地址：`http://meetingadvisor-admin.nioint.com/logs/`（只能在内网/VPN 访问）。
 - 账号：`scripts/prod.env` 里的 `OPENOBSERVE_ROOT_EMAIL` / `OPENOBSERVE_ROOT_PASSWORD`（OpenObserve 自己的账号，不是飞书）。
 - 登录后左侧菜单只会用到两项：**Logs**（查日志）和 **Data → Streams**（看存储量/保留期）。其余菜单（Metrics、Traces、Dashboards…）目前没有数据。
 - 时间列默认按浏览器时区显示（表头写着 `timestamp (Asia/Shanghai)`）。
@@ -182,7 +182,7 @@ WHERE level = 'warning' AND session_id IS NOT NULL GROUP BY session_id ORDER BY 
 
 | 要做的事 | 用哪个 |
 |---|---|
-| 结束会话、改配置、看会话列表 | 运维台 `/admin` |
+| 结束会话、改配置、看会话列表 | `http://meetingadvisor-admin.nioint.com/` |
 | 一键拿某个会话的全部日志（按服务分文件 + 文字记录 + 耗时） | 运维台「下载日志」 |
 | 自由检索、看时间线、按服务/级别/关键字筛、聚合统计、导出、分享链接 | OpenObserve |
 | 实时盯一场会 | OpenObserve：`session_id = '…'` + Auto Refresh 10 sec |

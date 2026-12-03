@@ -235,7 +235,7 @@ prompt-studio replay ... --paced-seconds 5
   --jira-url https://jira.nioint.com/
 ```
 
-本机打开 `http://127.0.0.1:8765`。默认读取 `~/.local/share/opencode/auth.json`；auth 在别处时补 `--opencode-auth <path>`。如果 nginx 已接入子路径，也可访问 `http://meeting-advisor.nioint.com/prompt-studio/`；直连 `:8765` 仍然可用。远端也可通过 SSH 隧道：
+本机打开 `http://127.0.0.1:8765`。默认读取 `~/.local/share/opencode/auth.json`；auth 在别处时补 `--opencode-auth <path>`。公司内网部署入口为 `http://meetingadvisor.nioint.com/prompt-studio/`；远端也可通过 SSH 隧道：
 
 ```bash
 ssh -N -L 8765:127.0.0.1:8765 user@server
@@ -409,7 +409,7 @@ $EDITOR scripts/prompt-studio.env
 
 - `PYTHON_BIN`：创建 `.venv-prompt-studio` 的 Python，默认 `python3.15`；需已安装对应 venv/ensurepip。
 - `OPENCODE_BIN` / `NOAM_BIN`：绝对路径且可执行。
-- `PROMPT_STUDIO_HOST` / `PROMPT_STUDIO_PORT`：默认 `0.0.0.0:8765`。
+- `PROMPT_STUDIO_HOST` / `PROMPT_STUDIO_PORT`：默认 `127.0.0.1:8765`。已有部署配置需改为回环地址，由官网侧 nginx 同机反代。
 - `JIRA_URL`：必须是 HTTPS，例如 `https://jira.nioint.com/`。
 - `PROMPT_STUDIO_PROVIDER_CONFIG`：默认 `$PROMPT_STUDIO_DATA_DIR/provider.json`，默认模型 `nio/...` 必需。
 - `PROMPT_STUDIO_AUTH`：默认 `$HOME/.local/share/opencode/auth.json`。
@@ -433,7 +433,7 @@ tail -f data/prompt-studio/logs/prompt-studio.log
 
 升级：先 `prompt-studio-down.sh`，更新代码/重新提交，再 `prompt-studio-up.sh`。`KillMode=control-group` 会随主进程停止其子进程；不要用 `kill -9` 只杀主进程，否则可能留下 auth/gateway/advisor 子进程。
 
-安全提醒：UI 没有登录和权限模型，任何能访问端口的人都能启动 replay、读会议内容、改提示词和切模型。默认 `0.0.0.0` 只适合可信内网；必须配安全组/防火墙，或改为 `127.0.0.1` 后走 SSH 隧道。不要暴露公网。
+UI 没有登录和权限模型。生产服务默认监听 `127.0.0.1`，由官网 nginx 在公司内网提供访问；也可通过 SSH 隧道访问。
 
 ## 12. 已知边界
 
