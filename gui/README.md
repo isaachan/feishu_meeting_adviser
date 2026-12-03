@@ -29,6 +29,16 @@ python3 -m venv .venv
 
 平台构建脚本与平台代码分离：`gui/macos/`、`gui/windows/` 只放构建脚本；共用的 PyInstaller 入口是 `gui/launcher.py`；平台差异（采集源、留存目录、关窗策略）集中在 `src/gui/platforms/`。
 
+### 自动发布（GitHub Releases）
+
+GUI 安装包通过 GitHub Releases 分发（仓库 public，下载无需登录）。发布由 `.github/workflows/gui-release.yml` 驱动：
+
+1. 修改 `gui/pyproject.toml` 的 `project.version` 并合入 `main`；
+2. workflow 检测到版本号变化（`gui-v<version>` 尚不存在）后，自动构建 Windows x64 与 macOS arm64 包；
+3. 发布 `gui-v<version>` Release，附 `MeetingAdvisor-windows-x64-v<version>.exe` 与 `MeetingAdvisor-macos-arm64-v<version>.zip`。
+
+版本号未变则不会重复构建（同一版本已有 Release 会跳过）。也可在 Actions 中手动运行 `GUI release` workflow。下载页：<https://github.com/isaachan/feishu_meeting_adviser/releases>。
+
 ### macOS（.app）
 
 在装有 Python 3.11+ 与 Xcode Command Line Tools（swiftc）的 Mac 上，从仓库任意位置运行：

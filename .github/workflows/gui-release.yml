@@ -1,0 +1,110 @@
+name: GUI release
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "gui/pyproject.toml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gui-release
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      changed: ${{ steps.version.outputs.changed }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: version
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="$(python3 -c 'import tomllib; print(tomllib.load(open("gui/pyproject.toml", "rb"))["project"]["version"])')"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if gh release view "gui-v$version" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "Release gui-v$version already exists; skipping build." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "gui/pyproject.toml version $version has no release yet; building." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  build:
+    needs: check
+    if: needs.check.outputs.changed == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - if: runner.os == 'Windows'
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - if: runner.os == 'macOS'
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build Windows app
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: ./gui/windows/build.ps1 -Stamp "${{ needs.check.outputs.version }}"
+      - name: Rename Windows artifact
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $dir = "gui/dist/windows/MeetingAdvisor"
+          Move-Item "$dir/MeetingAdvisor-${{ needs.check.outputs.version }}.exe" `
+            "$dir/MeetingAdvisor-windows-x64-v${{ needs.check.outputs.version }}.exe"
+      - name: Build macOS app
+        if: runner.os == 'macOS'
+        run: ./gui/macos/build.sh
+      - name: Rename macOS artifact
+        if: runner.os == 'macOS'
+        run: |
+          mv "gui/dist/macos/MeetingAdvisor-macos-arm64.zip" \
+            "gui/dist/macos/MeetingAdvisor-macos-arm64-v${{ needs.check.outputs.version }}.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MeetingAdvisor-${{ runner.os }}
+          path: |
+            gui/dist/windows/MeetingAdvisor/*.exe
+            gui/dist/macos/*.zip
+          if-no-files-found: error
+
+  release:
+    needs: [check, build]
+    if: needs.check.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          gh release create "gui-v$VERSION" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "GUI v$VERSION" \
+            --notes "GUI v$VERSION
+
+          - Windows x64: \`MeetingAdvisor-windows-x64-v$VERSION.exe\`
+          - macOS Apple Silicon: \`MeetingAdvisor-macos-arm64-v$VERSION.zip\`" \
+            dist/*
