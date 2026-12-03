@@ -123,13 +123,14 @@ class WebIntegrationTests(unittest.TestCase):
         self.assertEqual(config['owner'], self.owner)
         self.assertEqual(config['backend'], 'fake')
         self.assertEqual(config['model'], 'nio/DeepSeek-V4.1-Flash')
-        self.assertEqual(config['paced_seconds'], 5.0)
+        self.assertEqual(config['paced_seconds'], 0.5)
         opener = request.build_opener(request.ProxyHandler({}))
         with opener.open(self.base + '/', timeout=10) as response:
             html = response.read().decode('utf-8')
         self.assertEqual(response.status, 200)
         self.assertIn('Prompt Studio', html)
         self.assertIn('paced-seconds', html)
+        self.assertNotIn('id="mode"', html)
 
     def test_can_listen_on_all_interfaces(self):
         server = ThreadingHTTPServer(('0.0.0.0', 0),
@@ -180,11 +181,11 @@ class WebIntegrationTests(unittest.TestCase):
             [turn['text'] for turn in scene['turns'] if turn['kind'] == 'human'],
             ['我们过一下预算', '我补充一点'])
 
-    def test_auto_replay_over_http(self):
+    def test_replay_over_http(self):
         transcript = parse_text(SAMPLE)
         status, run = self.call('POST', '/api/run/start', {
             'text': SAMPLE, 'description': 'Web 测试',
-            'title': '预算会', 'mode': 'auto'})
+            'title': '预算会', 'paced_seconds': 0})
         self.assertEqual(status, 201, run)
         self.assertEqual(run['state'], 'opening')
         run = self.wait_run(lambda item: item['state'] in ('done', 'error'))
@@ -203,11 +204,11 @@ class WebIntegrationTests(unittest.TestCase):
 
     def test_paced_replay_over_http(self):
         status, run = self.call('POST', '/api/run/start', {
-            'text': SAMPLE, 'mode': 'paced', 'paced_seconds': 0.05})
+            'text': SAMPLE, 'paced_seconds': 0.05})
         self.assertEqual(status, 201, run)
         self.assertEqual(run['state'], 'opening')
-        self.assertEqual(run['mode'], 'paced')
         self.assertEqual(run['paced_seconds'], 0.05)
+        self.assertNotIn('mode', run)
         run = self.wait_run(lambda item: item['state'] in ('done', 'error'))
         self.assertEqual(run['state'], 'done', run.get('error'))
         self.assertTrue(run['result']['jobs'])
@@ -215,12 +216,9 @@ class WebIntegrationTests(unittest.TestCase):
                       [record['text'] for record in run['result']['records']
                        if record['type'] == 'llm'])
 
-    def test_rejects_step_and_bad_pace(self):
+    def test_rejects_bad_pace(self):
         status, body = self.call('POST', '/api/run/start',
-                                 {'text': SAMPLE, 'mode': 'step'})
-        self.assertEqual(status, 400, body)
-        status, body = self.call('POST', '/api/run/start', {
-            'text': SAMPLE, 'mode': 'paced', 'paced_seconds': -1})
+                                 {'text': SAMPLE, 'paced_seconds': -1})
         self.assertEqual(status, 400, body)
 
     def test_switch_model_restarts_gateway(self):

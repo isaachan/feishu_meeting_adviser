@@ -1,9 +1,9 @@
 """Per-run replay orchestration: fresh advisor -> material -> captions -> jobs.
 
 A run owns one advisor process and one session. The stack's auth/gateway/fake
-STT are shared and long-lived. ``mode='auto'`` sends all lines immediately;
-``mode='paced'`` spaces human lines by a configurable interval so model work
-overlaps with caption arrival.
+STT are shared and long-lived. Human lines are sent paced by a configurable
+interval so model work overlaps with caption arrival; ``paced_seconds=0``
+sends them back to back.
 """
 from __future__ import annotations
 
@@ -33,7 +33,7 @@ class ReplayTimeout(ReplayError):
     pass
 
 
-DEFAULT_PACED_SECONDS = 5.0
+DEFAULT_PACED_SECONDS = 0.5
 MAX_PACED_SECONDS = 3600.0
 
 
@@ -51,7 +51,6 @@ class ReplayOptions:
     owner: str | None = None
     meeting_no: str | None = None
     run_id: str | None = None
-    mode: str = 'auto'
     caption_timeout_s: float = 30.0
     settle_timeout_s: float = 260.0
     poll_s: float = 0.2
@@ -69,7 +68,7 @@ def new_run_id() -> str:
 
 class ReplayRun:
     def __init__(self, stack: Stack, transcript: Transcript, *,
-                 mode: str = 'auto', owner: str | None = None,
+                 owner: str | None = None,
                  meeting_no: str | None = None, run_id: str | None = None,
                  caption_timeout_s: float = 30.0,
                  settle_timeout_s: float = 260.0,
@@ -80,7 +79,7 @@ class ReplayRun:
         self.stack = stack
         self.transcript = transcript
         self.options = ReplayOptions(
-            owner=owner, meeting_no=meeting_no, run_id=run_id, mode=mode,
+            owner=owner, meeting_no=meeting_no, run_id=run_id,
             caption_timeout_s=caption_timeout_s,
             settle_timeout_s=settle_timeout_s, poll_s=poll_s,
             keepalive_s=keepalive_s,
@@ -394,22 +393,6 @@ class ReplayRun:
                 self.on_progress(payload)
         except Exception:  # noqa: BLE001 - progress is best-effort
             pass
-
-    def run_auto(self) -> ReplayResult:
-        if self.options.mode != 'auto':
-            raise ReplayError('run_auto requires mode=auto')
-        self.open()
-        try:
-            if self.ingest is None:
-                raise ReplayError('ingest missing')
-            for _ in self.human_turns:
-                self.ingest.send_turn()
-            self._wait_captions(Counter(turn.text for turn in self.human_turns))
-            self.finish()
-            self.wait_settled()
-            return self.collect()
-        finally:
-            self.close()
 
     def close(self):
         if self.ingest is not None and not self._ingest_ended:

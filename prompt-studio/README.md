@@ -32,12 +32,12 @@ NSDP_TOKEN=... JIRA_TOKEN=... .venv-local/bin/prompt-studio submit-tokens
 
 # 4b) 或命令行重放（默认模型 nio/DeepSeek-V4.1-Flash）
 .venv-local/bin/prompt-studio replay --transcript meeting.txt \
-  --description "预算评审" --mode auto \
+  --description "预算评审" \
   --opencode-provider-config ./data/prompt-studio/provider.json \
   --jira-url https://jira.example.com
 ```
 
-`--mode paced --paced-seconds 5` 按固定间隔喂字幕（默认 5 秒/行；0 表示尽快），模型任务会和字幕到达重叠，接近真实会议；`--mode auto` 则一次灌完。`--json` 只输出结果 JSON。默认 data-dir 为 `data/prompt-studio/`，prompt 目录为其中的 `prompts/`。
+字幕按固定间隔逐行喂入（`--paced-seconds`，默认 0.5 秒/行），模型任务会和字幕到达重叠，接近真实会议；`--paced-seconds 0` 表示尽快、一次灌完。`--json` 只输出结果 JSON。默认 data-dir 为 `data/prompt-studio/`，prompt 目录为其中的 `prompts/`。
 
 默认模型 `nio/DeepSeek-V4.1-Flash` 不在 OpenCode 内置模型目录，且 gateway 使用隔离的 OpenCode 实例、不读取 `~/.config/opencode/opencode.jsonc`。因此每次 `serve`/`replay` 都要带 `--opencode-provider-config ./data/prompt-studio/provider.json`；遗漏时第一次决策会在 `verify_provider` 阶段报 `backend_unavailable`。provider.json 与 auth.json 的写法见 [使用手册 §3.3](../docs/PROMPT_STUDIO_MANUAL.md#33-编写-providerjson默认模型必需)。
 
@@ -47,8 +47,8 @@ advisor 建会话始终需要 NSDP/Jira 凭据。第 2 步会把凭据持久化�
 
 ## Web UI
 
-- 粘贴 TXT，填写标题/会议描述，选择 `auto` 或 `paced` 后开始。
-- `paced` 模式可设置“间隔(秒)”，按间隔逐行喂字幕；`auto` 一次跑完。
+- 粘贴 TXT，填写标题/会议描述，设置“间隔(秒)”（默认 0.5）后开始。
+- 字幕按间隔逐行喂入；间隔 0 表示尽快。
 - 右侧展示每条决策、reply、snapshot 摘要、material 与完整记录。
 - 提示词在线编辑；保存为原子写。运行中禁止修改提示词或切换模型。
 - 切换模型会重启 gateway；NSDP catalog 按 session 冻结，首个决策可能较慢。

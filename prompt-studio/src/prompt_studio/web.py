@@ -26,7 +26,6 @@ class Runner:
         self._thread: threading.Thread | None = None
         self._run: ReplayRun | None = None
         self._state = 'idle'
-        self._mode = 'auto'
         self._paced_seconds = DEFAULT_PACED_SECONDS
         self._run_id: str | None = None
         self._session_id: str | None = None
@@ -43,16 +42,15 @@ class Runner:
         with self._lock:
             return self._run_id
 
-    def start(self, transcript: Transcript, mode: str,
+    def start(self, transcript: Transcript,
               paced_seconds: float = DEFAULT_PACED_SECONDS) -> dict:
         with self._lock:
             if self._state in ACTIVE:
                 raise WebError(409, 'run_active', '已有重放正在运行')
-            run = ReplayRun(self.stack, transcript, mode=mode, owner=self.owner)
+            run = ReplayRun(self.stack, transcript, owner=self.owner)
             run.on_progress = lambda payload: self._publish_progress(run, payload)
             self._run = run
             self._state = 'opening'
-            self._mode = mode
             self._paced_seconds = paced_seconds
             self._run_id = run.run_id
             self._session_id = None
@@ -80,7 +78,6 @@ class Runner:
     def _snapshot_locked(self) -> dict:
         return {
             'state': self._state,
-            'mode': self._mode,
             'paced_seconds': self._paced_seconds,
             'run_id': self._run_id,
             'session_id': self._session_id,
@@ -100,10 +97,7 @@ class Runner:
         try:
             with self._lock:
                 self._state = 'running'
-            if self._mode == 'paced':
-                result = run.run_paced(self._paced_seconds)
-            else:
-                result = run.run_auto()
+            result = run.run_paced(self._paced_seconds)
             with self._lock:
                 self._session_id = result.session_id
                 self._result = result.to_dict()

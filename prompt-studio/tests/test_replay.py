@@ -12,7 +12,7 @@ from prompt_studio.replay import ReplayError, ReplayRun, ReplayTimeout
 def make_run(**options):
     stack = SimpleNamespace(config=SimpleNamespace(owner='ou_test'),
                             data_dir=Path('/tmp/prompt-studio-replay-test'))
-    return ReplayRun(stack, None, mode='paced', keepalive_s=999, **options)
+    return ReplayRun(stack, None, keepalive_s=999, **options)
 
 
 class PumpWiringTests(unittest.TestCase):

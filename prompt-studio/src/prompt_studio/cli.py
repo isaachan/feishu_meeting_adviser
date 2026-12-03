@@ -33,18 +33,19 @@ def default_data_dir() -> Path:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog='prompt-studio',
+        prog='prompt-studio', allow_abbrev=False,
         description='把 admin-site 导出的会议文字记录重放进真实 advisor + gateway。')
     parser.add_argument('--version', action='version', version=__version__)
     sub = parser.add_subparsers(dest='command', required=True)
 
-    init = sub.add_parser('init', help='创建 data-dir 并从 llm-gateway 复制提示词')
+    init = sub.add_parser('init', allow_abbrev=False,
+                          help='创建 data-dir 并从 llm-gateway 复制提示词')
     init.add_argument('--data-dir', type=Path, default=None)
     init.add_argument('--prompt-dir', type=Path, default=None)
     init.add_argument('--force', action='store_true',
                       help='覆盖已有的提示词文件')
 
-    replay = sub.add_parser('replay', help='重放 TXT 或场景 JSON')
+    replay = sub.add_parser('replay', allow_abbrev=False, help='重放 TXT 或场景 JSON')
     source = replay.add_mutually_exclusive_group(required=True)
     source.add_argument('--transcript', type=Path,
                         help='admin-site 导出的 TXT；- 表示 stdin')
@@ -56,7 +57,6 @@ def build_parser() -> argparse.ArgumentParser:
     replay.add_argument('--meeting-no', default=None)
     replay.add_argument('--run-id', default=None)
     replay.add_argument('--owner', default=None)
-    replay.add_argument('--mode', choices=['auto', 'paced'], default='auto')
     replay.add_argument('--model', default=None)
     replay.add_argument('--data-dir', type=Path, default=None)
     replay.add_argument('--prompt-dir', type=Path, default=None)
@@ -68,11 +68,11 @@ def build_parser() -> argparse.ArgumentParser:
     replay.add_argument('--jira-token-file', type=Path, default=None)
     replay.add_argument(
         '--paced-seconds', type=float, default=DEFAULT_PACED_SECONDS,
-        help='paced 模式每行之间的等待秒数（默认 5；0 表示尽快）')
+        help='每行之间的等待秒数（默认 0.5；0 表示尽快）')
     replay.add_argument('--json', action='store_true', help='只输出结果 JSON')
     replay.add_argument('--debug', action='store_true')
 
-    submit = sub.add_parser('submit-tokens',
+    submit = sub.add_parser('submit-tokens', allow_abbrev=False,
                             help='向 auth stub 提交 NSDP/Jira token')
     submit.add_argument('--data-dir', type=Path, default=None)
     submit.add_argument('--owner', default=None)
@@ -80,7 +80,7 @@ def build_parser() -> argparse.ArgumentParser:
     submit.add_argument('--jira-token-file', type=Path, default=None)
     submit.add_argument('--debug', action='store_true')
 
-    web = sub.add_parser('serve', help='启动本地 Web UI')
+    web = sub.add_parser('serve', allow_abbrev=False, help='启动本地 Web UI')
     web.add_argument(
         '--host', default='127.0.0.1',
         help='绑定地址：127.0.0.1（默认）或 0.0.0.0（可信内网）')
@@ -97,10 +97,11 @@ def build_parser() -> argparse.ArgumentParser:
     web.add_argument('--jira-token-file', type=Path, default=None)
     web.add_argument('--debug', action='store_true')
 
-    doc = sub.add_parser('doc', help='飞书文档工具')
+    doc = sub.add_parser('doc', allow_abbrev=False, help='飞书文档工具')
     doc_sub = doc.add_subparsers(dest='doc_command', required=True)
     fetch = doc_sub.add_parser(
-        'fetch', help='用个人 noam/my-lark 抓取飞书文档为 markdown')
+        'fetch', allow_abbrev=False,
+        help='用个人 noam/my-lark 抓取飞书文档为 markdown')
     fetch.add_argument('--url', required=True, help='飞书 docx/wiki URL')
     fetch.add_argument('--title', default=None, help='覆盖文档标题')
     fetch.add_argument('--output', type=Path, default=None,
@@ -294,12 +295,10 @@ def command_replay(args) -> int:
         _validate_meeting_no(args.meeting_no)
     if args.run_id is not None:
         _validate_run_id(args.run_id)
-    paced_seconds = None
-    if args.mode == 'paced':
-        try:
-            paced_seconds = validate_paced_seconds(args.paced_seconds)
-        except ValueError as exc:
-            raise CommandError(str(exc)) from None
+    try:
+        paced_seconds = validate_paced_seconds(args.paced_seconds)
+    except ValueError as exc:
+        raise CommandError(str(exc)) from None
     nsdp = _read_token(args.nsdp_token_file, 'NSDP_TOKEN')
     jira = _read_token(args.jira_token_file, 'JIRA_TOKEN')
     config = StackConfig(
@@ -313,16 +312,12 @@ def command_replay(args) -> int:
         stack.start()
         if nsdp or jira:
             stack.ensure_owner(owner, nsdp_token=nsdp, jira_token=jira)
-        run = ReplayRun(stack, transcript, mode=args.mode, owner=owner,
+        run = ReplayRun(stack, transcript, owner=owner,
                         meeting_no=args.meeting_no, run_id=args.run_id)
-        if args.mode == 'auto':
-            result = run.run_auto()
-        else:
-            assert paced_seconds is not None
-            if not args.json:
-                print(f'paced: {len(transcript.human_turns)} 行，'
-                      f'间隔 {paced_seconds:g}s')
-            result = run.run_paced(paced_seconds)
+        if not args.json:
+            print(f'paced: {len(transcript.human_turns)} 行，'
+                  f'间隔 {paced_seconds:g}s')
+        result = run.run_paced(paced_seconds)
     finally:
         stack.stop()
     if result is None:

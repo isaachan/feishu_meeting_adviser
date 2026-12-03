@@ -70,9 +70,6 @@ class StudioApp:
     def start_run(self, payload: object) -> dict:
         if not isinstance(payload, dict):
             raise WebError(400, 'bad_request', '请求必须是 JSON 对象')
-        mode = payload.get('mode', 'auto')
-        if mode not in ('auto', 'paced'):
-            raise WebError(400, 'bad_mode', 'mode 只能是 auto 或 paced')
         try:
             paced_seconds = validate_paced_seconds(
                 payload.get('paced_seconds', DEFAULT_PACED_SECONDS))
@@ -80,7 +77,7 @@ class StudioApp:
             raise WebError(400, 'bad_paced_seconds', str(exc)) from None
         transcript = self._transcript(payload)
         try:
-            return self.runner.start(transcript, mode, paced_seconds)
+            return self.runner.start(transcript, paced_seconds)
         except TranscriptError as exc:
             raise WebError(400, 'bad_transcript', str(exc)) from None
 

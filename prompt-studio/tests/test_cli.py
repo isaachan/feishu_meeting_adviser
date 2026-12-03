@@ -142,17 +142,26 @@ class ReplayArgumentTests(unittest.TestCase):
                       '--backend', 'fake'])
         self.assertEqual(caught.exception.code, 2)
 
-    def test_step_mode_removed(self):
+    def test_mode_option_removed(self):
+        for value in ('step', 'auto', 'paced'):
+            with self.subTest(mode=value):
+                with self.assertRaises(SystemExit) as caught, \
+                        redirect_stderr(io.StringIO()):
+                    cli.main(['replay', '--transcript', str(self.transcript),
+                              '--mode', value])
+                self.assertEqual(caught.exception.code, 2)
+
+    def test_rejects_abbreviated_options(self):
         with self.assertRaises(SystemExit) as caught, \
                 redirect_stderr(io.StringIO()):
             cli.main(['replay', '--transcript', str(self.transcript),
-                      '--mode', 'step'])
+                      '--paced', '1'])
         self.assertEqual(caught.exception.code, 2)
 
     def test_rejects_bad_paced_seconds(self):
         code, _, err = self.run_cli(
             'replay', '--transcript', str(self.transcript),
-            '--mode', 'paced', '--paced-seconds', '-1')
+            '--paced-seconds', '-1')
         self.assertEqual(code, 1)
         self.assertIn('paced seconds', err)
 

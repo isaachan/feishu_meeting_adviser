@@ -198,17 +198,17 @@ Web/CLI 可保存和复用场景：
 - **`--opencode-provider-config` 不是可选项**：默认模型 `nio/...` 每次 `replay`/`serve` 都要指向 `provider.json`，写法见 [3.3](#33-编写-providerjson默认模型必需)。
 - 真实 NSDP/Jira token 必须已提交，否则 scoped tool 查询会失败。
 
-### 5.2 auto / paced
+### 5.2 发送间隔
 
 ```bash
-# 一次发完所有人类字幕，等待最终决策
-prompt-studio replay ... --mode auto
+# 默认：每行间隔 0.5 秒，发送期间不等待模型回复
+prompt-studio replay ...
 
-# 每行之间等待 5 秒，发送期间不等待模型回复
-prompt-studio replay ... --mode paced --paced-seconds 5
+# 自定义间隔（秒）；0 表示尽快发送
+prompt-studio replay ... --paced-seconds 5
 ```
 
-`paced` 模式适合模拟真实会议：字幕按间隔持续到达，模型任务会和后续字幕重叠。`--paced-seconds 0` 表示尽快发送。`--json` 只输出结果 JSON。
+字幕按间隔持续到达，模型任务会和后续字幕重叠，接近真实会议。`--json` 只输出结果 JSON。
 
 ### 5.3 其他参数
 
@@ -217,8 +217,7 @@ prompt-studio replay ... --mode paced --paced-seconds 5
 - `--meeting-no`：6–12 位数字；默认随机新会议号。
 - `--run-id`：字母/数字/点/下划线/短横线，不能含 `..`。
 - `--owner`：固定 owner，默认 `ou_prompt_studio`。
-- `--mode`：`auto` 一次灌完；`paced` 按间隔发送。
-- `--paced-seconds`：paced 模式每行间隔秒数，默认 5；0 表示尽快。
+- `--paced-seconds`：每行间隔秒数，默认 0.5；0 表示尽快。
 - `--data-dir` / `--prompt-dir`：覆盖默认目录。
 - `--opencode-auth`：OpenCode `auth.json` 路径；默认 `~/.local/share/opencode/auth.json`。
 - `--opencode-provider-config`：自定义 provider 定义 JSON；默认模型 `nio/...` 必填，见 [3.3](#33-编写-providerjson默认模型必需)。
@@ -265,7 +264,7 @@ prompt-studio: http://<server-ip>:8765
 ### 6.3 页面操作
 
 1. 粘贴 TXT，填写标题/会议描述。
-2. 选择 `auto` 或 `paced`；`paced` 可设置每行间隔秒数。
+2. 设置每行间隔秒数（默认 0.5；0 表示尽快）。
 3. 点“解析”检查识别结果，再点“开始重放”。
 4. 右侧查看：
    - 每条人类字幕对应的 decision / reply
@@ -280,7 +279,7 @@ prompt-studio: http://<server-ip>:8765
 
 ### 6.4 启动配置
 
-`serve` 支持与 `replay` 相同的模型/token 参数；默认模型为 `nio/DeepSeek-V4.1-Flash`。paced 间隔在 Web UI 上设置。**使用默认模型时，每次启动 `serve` 都必须带 `--opencode-provider-config`**，否则会在 `verify_provider` 阶段报 `backend_unavailable`：
+`serve` 支持与 `replay` 相同的模型/token 参数；默认模型为 `nio/DeepSeek-V4.1-Flash`。发送间隔在 Web UI 上设置。**使用默认模型时，每次启动 `serve` 都必须带 `--opencode-provider-config`**，否则会在 `verify_provider` 阶段报 `backend_unavailable`：
 
 ```bash
 .venv-local/bin/prompt-studio serve \

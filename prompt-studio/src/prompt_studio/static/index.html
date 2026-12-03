@@ -93,14 +93,9 @@
           placeholder="会议描述 / 背景（写入 material）"></textarea>
       </div>
       <div class="row">
-        <label for="mode">模式</label>
-        <select id="mode" style="width:120px">
-          <option value="auto">auto</option>
-          <option value="paced">paced</option>
-        </select>
         <label for="paced-seconds">间隔(秒)</label>
         <input id="paced-seconds" type="number" min="0" max="3600"
-               step="0.1" value="5" style="width:90px">
+               step="0.1" value="0.5" style="width:90px">
         <button id="parse">解析</button>
         <button id="start" class="primary">开始重放</button>
       </div>
@@ -198,8 +193,7 @@ function setBusy(busy) {
   $('start').disabled = busy;
   $('apply-model').disabled = busy;
   $('save-prompt').disabled = busy;
-  $('mode').disabled = busy;
-  $('paced-seconds').disabled = busy || $('mode').value !== 'paced';
+  $('paced-seconds').disabled = busy;
 }
 
 async function refreshConfig() {
@@ -252,7 +246,6 @@ async function startRun() {
       text: $('transcript').value,
       title: $('title').value || null,
       description: $('description').value || null,
-      mode: $('mode').value,
       paced_seconds: Number($('paced-seconds').value),
     }),
   });
@@ -278,8 +271,7 @@ function renderRun(run) {
   const meta = $('run-meta');
   meta.replaceChildren(
     el('span', { text: `state: ${run.state}` }),
-    el('span', { text: `mode: ${run.mode || '-'}` }),
-    el('span', { text: `paced: ${run.paced_seconds ?? '-'}s` }),
+    el('span', { text: `间隔: ${run.paced_seconds ?? '-'}s` }),
     el('span', { text: `run: ${run.run_id || '-'}` }),
     el('span', { text: `session: ${run.session_id || '-'}` }),
   );
@@ -369,7 +361,6 @@ async function poll() {
 function bind() {
   $('parse').onclick = () => parseTranscript().catch(showError);
   $('start').onclick = () => startRun().catch(showError);
-  $('mode').onchange = () => setBusy(false);
   $('theme').onchange = () => {
     saveTheme($('theme').value);
     applyTheme($('theme').value);

@@ -56,10 +56,10 @@ class StackReplayTests(unittest.TestCase):
                                  'text': '总预算 500 万'}]
         return transcript
 
-    def test_auto_replay_produces_decision_and_reply(self):
+    def test_back_to_back_replay_produces_decision_and_reply(self):
         transcript = self.transcript()
-        result = ReplayRun(self.stack, transcript, mode='auto',
-                           owner=self.owner, settle_timeout_s=90).run_auto()
+        result = ReplayRun(self.stack, transcript,
+                           owner=self.owner, settle_timeout_s=90).run_paced(0)
         self.assertTrue(result.session_id.startswith('s-'))
         assert result.session_state is not None
         self.assertIsNone(result.session_state.error)
@@ -82,7 +82,7 @@ class StackReplayTests(unittest.TestCase):
     def test_paced_replay_spaces_lines_without_waiting(self):
         transcript = self.transcript()
         started = time.monotonic()
-        result = ReplayRun(self.stack, transcript, mode='paced',
+        result = ReplayRun(self.stack, transcript,
                            owner=self.owner, settle_timeout_s=90).run_paced(0.05)
         self.assertGreaterEqual(time.monotonic() - started, 0.05)
         self.assertTrue(result.complete_jobs, result.jobs)
@@ -98,7 +98,7 @@ if __name__ == '__main__':
 
 @unittest.skipUnless(modules_installed(), 'auth/advisor/llm-gateway not installed')
 class CliReplayTests(unittest.TestCase):
-    def test_cli_init_and_auto_replay(self):
+    def test_cli_init_and_replay(self):
         with tempfile.TemporaryDirectory(prefix='prompt-studio-cli-') as temp:
             root = Path(temp)
             data_dir = root / 'data'
