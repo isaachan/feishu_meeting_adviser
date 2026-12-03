@@ -24,6 +24,7 @@
 - [OpenObserve 使用手册](docs/OPENOBSERVE_GUIDE.md)：`/logs/` 页面怎么用——查询、时间范围、详情、分享导出、会参谋常用查询。
 - [实施计划（plan）](plan.md)：阶段任务拆解、依赖、里程碑（M1–M4）、验收口径与风险清单——团队工作依据。
 - [Prompt Studio 使用手册](docs/PROMPT_STUDIO_MANUAL.md)：提示词/模型本地重放、Web UI、内网访问、飞书文档抓取与排障。
+- [会参谋官网](official-site/README.md)：独立静态站点的预览与发布说明。
 
 ## 模块规划（目标形态）
 
