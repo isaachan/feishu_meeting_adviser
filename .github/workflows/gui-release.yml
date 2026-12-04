@@ -19,6 +19,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
+      min_supported: ${{ steps.version.outputs.min_supported }}
       changed: ${{ steps.version.outputs.changed }}
     steps:
       - uses: actions/checkout@v4
@@ -28,7 +29,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           version="$(python3 -c 'import tomllib; print(tomllib.load(open("gui/pyproject.toml", "rb"))["project"]["version"])')"
+          min_supported="$(python3 -c 'import tomllib; d=tomllib.load(open("gui/pyproject.toml", "rb")); print(d.get("tool", {}).get("gui", {}).get("release", {}).get("min_supported", d["project"]["version"]))')"
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "min_supported=$min_supported" >> "$GITHUB_OUTPUT"
           if gh release view "gui-v$version" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
             echo "Release gui-v$version already exists; skipping build." >> "$GITHUB_STEP_SUMMARY"
@@ -94,6 +97,58 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+      - name: Generate latest.json
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+          MIN_SUPPORTED: ${{ needs.check.outputs.min_supported }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os
+          from datetime import datetime, timezone
+          from pathlib import Path
+
+          version = os.environ["VERSION"]
+          min_supported = os.environ["MIN_SUPPORTED"]
+          repo = os.environ["REPOSITORY"]
+          tag = f"gui-v{version}"
+          assets = {}
+          for path in sorted(Path("dist").rglob("*")):
+              if not path.is_file() or path.suffix not in (".exe", ".zip"):
+                  continue
+              name = path.name
+              if "macos-arm64" in name:
+                  key = "macos-arm64"
+              elif "windows-x64" in name:
+                  key = "windows-x64"
+              else:
+                  raise SystemExit(f"unrecognized artifact: {name}")
+              digest = hashlib.sha256()
+              size = 0
+              with path.open("rb") as handle:
+                  for chunk in iter(lambda: handle.read(1 << 20), b""):
+                      digest.update(chunk)
+                      size += len(chunk)
+              assets[key] = {
+                  "name": name,
+                  "url": f"https://github.com/{repo}/releases/download/{tag}/{name}",
+                  "sha256": digest.hexdigest(),
+                  "size": size,
+              }
+          missing = {"macos-arm64", "windows-x64"} - assets.keys()
+          if missing:
+              raise SystemExit(f"missing artifacts: {sorted(missing)}")
+          manifest = {
+              "version": version,
+              "min_supported": min_supported,
+              "notes_url": f"https://github.com/{repo}/releases/tag/{tag}",
+              "published_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
+              "assets": assets,
+          }
+          Path("dist/latest.json").write_text(
+              json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+          print(json.dumps(manifest, ensure_ascii=False, indent=2))
+          PY
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -101,7 +156,7 @@ jobs:
         run: |
           mapfile -t assets < <(find dist -type f \( -name '*.exe' -o -name '*.zip' \))
           printf 'Uploading:\n'
-          printf '  %s\n' "${assets[@]}"
+          printf '  %s\n' "${assets[@]}" dist/latest.json
           gh release create "gui-v$VERSION" \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
@@ -110,4 +165,4 @@ jobs:
 
           - Windows x64: \`MeetingAdvisor-windows-x64-v$VERSION.exe\`
           - macOS Apple Silicon: \`MeetingAdvisor-macos-arm64-v$VERSION.zip\`" \
-            "${assets[@]}"
+            "${assets[@]}" dist/latest.json
