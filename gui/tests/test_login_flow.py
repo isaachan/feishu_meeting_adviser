@@ -49,13 +49,22 @@ class LoginFlowTests(unittest.TestCase):
         client.poll_results = [{'status': 'pending'}]
         flow.begin()
         self.assertEqual(flow.tick()['state'], 'awaiting_scan')
-
     def test_consumed_device_code_maps_to_expired(self):
         client = FakeClient()
         client.poll_results = [ApiError(404, 'unknown_device', 'x')]
         flow = LoginFlow(client)
         flow.begin()
         self.assertEqual(flow.tick()['state'], 'expired')
+
+    def test_upgrade_required_is_terminal(self):
+        client = FakeClient()
+        client.poll_results = [
+            ApiError(426, 'upgrade_required', 'x', min_supported='0.1.6')]
+        flow = LoginFlow(client)
+        flow.begin()
+        self.assertEqual(flow.tick(),
+                         {'state': 'upgrade_required', 'min_supported': '0.1.6'})
+        self.assertFalse(flow.in_progress)
 
     def test_network_and_auth_unavailable_are_transient(self):
         client = FakeClient()

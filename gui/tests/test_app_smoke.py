@@ -88,6 +88,47 @@ class AppSmokeTests(unittest.TestCase):
         self.assertEqual(self.controller.state, 'login')
         self.assertIsNone(config_mod.load_state(self.store)['device_token'])
 
+    def test_login_start_upgrade_required_enters_update_state(self):
+        self.client.start_error = ApiError(426, 'upgrade_required', 'x',
+                                           min_supported='0.1.6')
+        events = []
+        self.controller.update_required.connect(events.append)
+        self.controller.do_boot()
+        self.assertEqual(self.controller.state, 'update_required')
+        self.assertEqual(self.controller.update_info['min_supported'], '0.1.6')
+        self.assertEqual(events, [{'min_supported': '0.1.6'}])
+
+    def test_login_poll_upgrade_required_enters_update_state(self):
+        self.controller.do_boot()
+        self.client.poll_result = ApiError(426, 'upgrade_required', 'x',
+                                           min_supported='0.1.6')
+        self.controller.do_login_tick()
+        self.assertEqual(self.controller.state, 'update_required')
+        self.assertFalse(self.controller.flow.in_progress)
+
+    def test_sessions_upgrade_required_keeps_token(self):
+        self.login_with_stored_token()
+        self.client.sessions_error = ApiError(426, 'upgrade_required', 'x',
+                                              min_supported='0.1.6')
+        self.assertIsNone(self.controller.do_poll_sessions())
+        self.assertEqual(self.controller.state, 'update_required')
+        self.assertEqual(self.controller.token, 'dt-x')
+        self.assertFalse(self.controller.offline)
+
+    def test_capture_finish_keeps_update_state_and_rejects_new_capture(self):
+        self.login_with_stored_token()
+        self.controller.do_poll_sessions()
+        session = self.client.sessions_payload['sessions'][0]
+        self.controller.do_start_capture(session)
+        self.assertEqual(self.controller.state, 'capturing')
+        self.controller.enter_update_required({'min_supported': '0.1.6'})
+        self.assertEqual(self.controller.state, 'update_required')
+        self.controller.job.finish()
+        self.controller.poll_capture_stats()
+        self.assertIsNone(self.controller.job)
+        self.assertEqual(self.controller.state, 'update_required')
+        self.assertIsNone(self.controller.do_start_capture(session))
+
     def test_settings_saves_auto_connect_and_server_change_relogs(self):
         self.login_with_stored_token()
         self.window.tray.settings_action.trigger()

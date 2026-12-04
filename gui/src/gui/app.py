@@ -38,11 +38,12 @@ def _qt_app():
 class Controller(QObject):
     """Login, settings, and one session's connection lifecycle."""
 
-    page_changed = Signal(str)          # settings|login|listing|capturing
+    page_changed = Signal(str)          # settings|login|listing|capturing|update_required
     login_started = Signal(dict)        # {login_url, device_code, expires_at}
     login_status = Signal(str)          # human text for the login page
     sessions_updated = Signal(dict)     # normalized snapshot
     offline_changed = Signal(bool)
+    update_required = Signal(dict)      # announced once per process {min_supported, ...}
     capture_started = Signal(dict)      # selected session item
     capture_stats = Signal(dict)        # CaptureJob.stats()
     capture_finished = Signal(dict)     # CaptureJob.result
@@ -60,6 +61,7 @@ class Controller(QObject):
         self.token = None
         self.offline = False
         self.job = None
+        self.update_info = None
         self._auto_attempted_session_id = None
         self._worker_lock = threading.Lock()
 
@@ -117,7 +119,15 @@ class Controller(QObject):
         self.flow = LoginFlow(self.client)
         try:
             start = self.flow.begin()
-        except (ApiError, NetworkError) as exc:
+        except ApiError as exc:
+            if exc.code == 'upgrade_required':
+                self.enter_update_required({'min_supported': exc.min_supported})
+                return None
+            LOG.warning('login start failed: %s', exc)
+            self._enter('login')
+            self.login_status.emit('暂时连不上服务器，请检查网络后点「刷新登录链接」重试')
+            return None
+        except NetworkError as exc:
             # 服务器不可达等启动期失败：进登录页给状态与「刷新登录链接」重试，
             # 不让 do_boot 在事件循环启动前崩溃。
             LOG.warning('login start failed: %s', exc)
@@ -132,7 +142,9 @@ class Controller(QObject):
         if self.flow is None or not self.flow.in_progress:
             return None
         event = self.flow.tick()
-        if event['state'] == 'awaiting_scan':
+        if event['state'] == 'upgrade_required':
+            self.enter_update_required({'min_supported': event.get('min_supported')})
+        elif event['state'] == 'awaiting_scan':
             self.login_status.emit('等待授权…')
         elif event['state'] == 'unavailable':
             self.login_status.emit('暂时连不上服务器，重试中…')
@@ -164,6 +176,9 @@ class Controller(QObject):
                 config_mod.clear_device_token(self.store)
                 self.token = None
                 self._start_login()
+                return None
+            if exc.code == 'upgrade_required':
+                self.enter_update_required({'min_supported': exc.min_supported})
                 return None
             if not self.offline:
                 LOG.warning('session poll failed: %s', exc)
@@ -228,6 +243,9 @@ class Controller(QObject):
         return CaptureJob(args, out_root=out_root)
 
     def do_start_capture(self, session_item):
+        if self.state == 'update_required':
+            LOG.warning('capture start rejected: client update required')
+            return None
         if self.job is not None and not self.job.finished:
             return None
         if session_item.get('phase') != 'running':
@@ -269,7 +287,7 @@ class Controller(QObject):
             LOG.info('capture finished exit_code=%s',
                      result.get('exit_code') if isinstance(result, dict) else result)
             self.job = None
-            if self.token is not None:
+            if self.token is not None and self.state != 'update_required':
                 self._enter('listing')
             self.capture_finished.emit(result)
         return stats
@@ -288,6 +306,20 @@ class Controller(QObject):
             self.offline = value
             LOG.info('network %s', 'offline' if value else 'online')
             self.offline_changed.emit(value)
+
+    def enter_update_required(self, info=None):
+        """Enter the forced-update state once; capture keeps running if active."""
+        info = dict(info or {})
+        if self.state == 'update_required':
+            if self.update_info is None:
+                self.update_info = info
+            return self.update_info
+        self.update_info = info
+        LOG.warning('client update required: %s', info)
+        self._set_offline(False)
+        self._enter('update_required')
+        self.update_required.emit(info)
+        return info
 
     # -- async wrappers (UI threads; queued back via signals) -----------------
 
@@ -553,6 +585,9 @@ class MainWindow(QMainWindow):
         self.controller.run_async(self.controller.do_poll_sessions)
 
     def _start_capture(self, session):
+        if self.controller.state == 'update_required':
+            self.dashboard_page.set_error('请先完成客户端更新')
+            return
         args = session.get('recorder_command_args')
         if not args:
             self.dashboard_page.set_error('当前会话无法连接')
@@ -571,7 +606,8 @@ class MainWindow(QMainWindow):
         if isinstance(result, dict) and result.get('error'):
             note = result['error']
         self.dashboard_page.set_error(note)
-        self._poll_sessions()
+        if self.controller.state != 'update_required':
+            self._poll_sessions()
 
 
 def run(argv=None):

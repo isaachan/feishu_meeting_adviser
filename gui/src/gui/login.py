@@ -37,6 +37,10 @@ class LoginFlow:
         except NetworkError:
             return {'state': 'unavailable'}
         except ApiError as exc:
+            if exc.code == 'upgrade_required':
+                self._device_code = None
+                return {'state': 'upgrade_required',
+                        'min_supported': exc.min_supported}
             if exc.code in EXPIRED_CODES:
                 self._device_code = None
                 return {'state': 'expired'}
