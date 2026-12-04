@@ -1,5 +1,7 @@
 # 待办
 
+- [ ] **T32 · GUI / Server 分仓**（2026-12-05 立项）：把 `gui`、`recorder`、`assets` 迁到独立仓 `isaachan/meetingadvisor-client`，保留 git 历史，client 版本从 0.1.0 起；server 端 `min_supported` 改为配置项 `--gui-min-supported`，删除读 `gui/pyproject.toml` 的 `--gui-policy`；契约仍由 server 仓 `docs/contracts/` 权威维护，支持第三方 GUI；`latest.json` 不再承载 `min_supported`（强制只认 server 426）；GUI 全栈 e2e 移到 client 仓做定时非阻塞 job。方案与风险见 [GUI_SERVER_SPLIT.md](docs/plans/GUI_SERVER_SPLIT.md)。
+
 - [x] **T31 · 幂等键绑定请求指纹（Uncle Bob review #1）**（2026-12-05 完成）：通用幂等原本只按裸 `X-Idempotency-Key` 判定，同一 key 被不同请求（接口/路径参数/请求体）复用时会把前一个响应直接还回去。`ApiAdvisor.with_idempotency` 改为按 `digest([scope, request])` 校验，同 key 不同请求返回 409 `operation_conflict`；`idempotency` 表新增 `fingerprint` 列（schema v15；历史行 NULL 时兼容重放），与 control-plane `bot_operations` 的 fingerprint 语义对齐。测试：advisor 333、integrations 45（skip 2）、scripts 9、prompt-studio 127 全绿；ruff/pyright 通过。
 
 - [x] **T30 · 发布 gui 0.1.7 并强制 0.1.7**（2026-12-04 完成）：修复 0.1.6 更新检查 SSL 失败后，`gui/pyproject.toml` 的 `project.version` 与 `[tool.gui.release] min_supported` 同时升到 0.1.7；旧客户端收到 426 后经「打开下载页」手动安装一次，新客户端恢复正常自更新。advisor 代码不变，但需部署/重启以读取新的 `min_supported`。
