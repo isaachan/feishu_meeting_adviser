@@ -1,5 +1,6 @@
 """GuiApiClient against an in-process fake /gui/* server (contract §8)."""
 import json
+import ssl
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -29,7 +30,14 @@ class OpenerSelectionTests(unittest.TestCase):
             opener = api_mod._opener_for(
                 'http://meetingadvisor-admin.nioint.com')
             self.assertEqual(opener, 'REMOTE')
-        build.assert_called_once_with()
+        https = build.call_args.args[0]
+        self.assertIsInstance(https, request.HTTPSHandler)
+        self.assertIs(getattr(https, '_context', None), api_mod._ssl_context())
+
+    def test_https_context_verifies_against_os_trust(self):
+        context = api_mod._ssl_context()
+        self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
+        self.assertTrue(context.check_hostname)
 
 
 class FakeGuiServer:

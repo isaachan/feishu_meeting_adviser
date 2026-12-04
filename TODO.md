@@ -1,5 +1,7 @@
 # 待办
 
+- [x] **T29 · 修复打包客户端更新检查的 SSL 证书校验失败**（2026-12-04 完成）：0.1.6 打包形态拉取 GitHub `latest.json` 报 `CERTIFICATE_VERIFY_FAILED: unable to get local issuer certificate`，原因是 PyInstaller 目标机没有 Python CA bundle。`gui/src/gui/api.py` 改为用 `truststore` 走系统信任库（macOS Keychain / Windows 证书库，覆盖企业代理根证书），`certifi` 兜底；两个平台构建显式收集 `certifi` 数据。测试：`test_api` 新增 SSL 上下文校验，gui 145 个测试与 integrations 全绿。
+
 - [x] **T28 · 强制升级手动兜底始终可打开下载页**（2026-12-04 完成）：强制对话框在未拿到 manifest `notes_url`（如开发形态或 GitHub 不可达）时回退到 GitHub Releases 页，避免「打开下载页」被禁用、只剩「退出」。仅改 `gui/src/gui/app.py` 的兜底 URL 与测试，不改变 426 硬门与对话框不可关闭语义。
 
 - [x] **T27 · docs 目录分层：contracts / plans / 核心文档**（2026-12-04 完成）：`docs/` 根目录仅保留核心文档 `ARCHITECTURE`、`DEPLOYMENT`、`DOMAIN_MODEL_V2`、`LOCAL_TESTING`、`PROD_MODEL_SWITCH`、`REQUIREMENTS`、`STATE_MACHINES`、`SERVICE_STATE_MACHINES_V2`；`CONTRACT_*` 移入 `docs/contracts/`；其余（BOT_DIALOGUE、INCIDENT_*、LOGGING、OAUTH_CALLBACK_PUBLIC_EXPOSURE、OPENCODE_SERVE_RESUME_VERIFICATION、OPENOBSERVE_GUIDE、PROMPT_STUDIO*、WINDOWS_MIC_MUTE_RESEARCH 等）移入 `docs/plans/`；已同步更新全仓相对链接与代码/脚本中的路径引用。

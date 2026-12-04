@@ -4,11 +4,33 @@ stdlib-only (headless-testable). Never logs headers or bodies: requests carry
 the device_token and login URLs.
 """
 import json
+import ssl
+from functools import lru_cache
 from urllib import error, parse, request
 
 from . import __version__
 
 LOOPBACK_HOSTS = ('localhost', '127.0.0.1', '::1')
+
+
+@lru_cache(maxsize=1)
+def _ssl_context():
+    """Use the OS trust store so packaged builds can verify GitHub TLS.
+
+    A PyInstaller app has no Python certificate bundle on the target machine.
+    ``truststore`` uses the macOS Keychain / Windows cert store, which also
+    covers corporate proxy roots. ``certifi`` is the fallback for platforms
+    where the native store is unavailable.
+    """
+    try:
+        import truststore
+        return truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    except Exception:  # noqa: BLE001 - fall back to a bundled CA file
+        try:
+            import certifi
+            return ssl.create_default_context(cafile=certifi.where())
+        except Exception:  # noqa: BLE001 - last resort: system OpenSSL paths
+            return ssl.create_default_context()
 
 
 def _opener_for(base_url):
@@ -18,10 +40,12 @@ def _opener_for(base_url):
     be reachable through the configured proxy. Disabling proxies made the
     client fail with intermittent timeouts even though the server was up.
     """
+    context = _ssl_context()
+    https = request.HTTPSHandler(context=context)
     host = (parse.urlsplit(base_url).hostname or '').lower()
     if host in LOOPBACK_HOSTS or host.endswith('.localhost'):
-        return request.build_opener(request.ProxyHandler({}))
-    return request.build_opener()
+        return request.build_opener(request.ProxyHandler({}), https)
+    return request.build_opener(https)
 
 
 class ApiError(Exception):
