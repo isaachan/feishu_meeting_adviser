@@ -1,5 +1,7 @@
 # 待办
 
+- [x] **T28 · 强制升级手动兜底始终可打开下载页**（2026-12-04 完成）：强制对话框在未拿到 manifest `notes_url`（如开发形态或 GitHub 不可达）时回退到 GitHub Releases 页，避免「打开下载页」被禁用、只剩「退出」。仅改 `gui/src/gui/app.py` 的兜底 URL 与测试，不改变 426 硬门与对话框不可关闭语义。
+
 - [x] **T27 · docs 目录分层：contracts / plans / 核心文档**（2026-12-04 完成）：`docs/` 根目录仅保留核心文档 `ARCHITECTURE`、`DEPLOYMENT`、`DOMAIN_MODEL_V2`、`LOCAL_TESTING`、`PROD_MODEL_SWITCH`、`REQUIREMENTS`、`STATE_MACHINES`、`SERVICE_STATE_MACHINES_V2`；`CONTRACT_*` 移入 `docs/contracts/`；其余（BOT_DIALOGUE、INCIDENT_*、LOGGING、OAUTH_CALLBACK_PUBLIC_EXPOSURE、OPENCODE_SERVE_RESUME_VERIFICATION、OPENOBSERVE_GUIDE、PROMPT_STUDIO*、WINDOWS_MIC_MUTE_RESEARCH 等）移入 `docs/plans/`；已同步更新全仓相对链接与代码/脚本中的路径引用。
 
 - [x] **T26 · docs 计划文档归位 `docs/plans`**（2026-12-04 完成）：按会参谋标准流程，把被 TODO task 引用的任务方案/设计稿移入 `docs/plans/`：`FEISHU_RICH_TEXT_REPLY`、`GUI_AUTO_UPDATE`、`LLM_GATEWAY_PERFORMANCE_MEASUREMENT`、`OPENCODE_MEETING_SESSION`、`STT_SHUTDOWN_HANDSHAKE`、`NSDP_OWNER_RELEASE_CACHE`；`DEPLOYMENT`/`STATE_MACHINES` 作为长期 living 文档留在 `docs/`；已同步更新 TODO、docs、llm-gateway 等处的相对链接。

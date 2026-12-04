@@ -202,6 +202,18 @@ class AppSmokeTests(unittest.TestCase):
         self.assertIsNotNone(self.window._force_dialog)
         self.window._close_force_dialog()
 
+    def test_forced_without_asset_keeps_manual_download_enabled(self):
+        self._stub_updater()
+        self.window._on_update_available({
+            'kind': 'forced', 'version': '0.1.7', 'min_supported': '0.1.7',
+            'asset': None, 'notes_url': ''})
+        dialog = self.window._force_dialog
+        self.assertIsNotNone(dialog)
+        self.assertFalse(dialog.update_button.isVisibleTo(dialog))
+        self.assertTrue(dialog.download_button.isVisibleTo(dialog))
+        self.assertTrue(dialog.download_button.isEnabled())
+        self.window._close_force_dialog()
+
     def test_recommended_available_defers_while_capturing(self):
         self.login_with_stored_token()
         self.controller.do_poll_sessions()

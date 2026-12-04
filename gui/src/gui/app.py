@@ -33,6 +33,8 @@ SESSION_POLL_CAPTURING_MS = 5_000
 CAPTURE_STATS_INTERVAL_MS = 1_000
 UPDATE_CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000
 UPDATE_CHECK_DELAY_MS = 3_000
+RELEASES_URL = ('https://github.com/isaachan/feishu_meeting_adviser'
+                '/releases')
 LOGIN_WINDOW_SIZE = (380, 220)
 MONITOR_WINDOW_SIZE = (120, 120)
 
@@ -599,7 +601,8 @@ class MainWindow(QMainWindow):
         version = decision.get('version') or info.get('version')
         min_supported = (info.get('min_supported') or
                          decision.get('min_supported') or '?')
-        notes_url = decision.get('notes_url') or info.get('notes_url') or ''
+        notes_url = (decision.get('notes_url') or info.get('notes_url')
+                     or RELEASES_URL)
         if can_download is None:
             can_download = bool(decision.get('asset'))
         if self._force_dialog is not None:
