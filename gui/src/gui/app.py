@@ -5,13 +5,16 @@ Synchronous core methods (do_*) are headless-testable; their async wrappers
 make the UI responsive. HTTP calls block only inside the worker thread.
 """
 import logging
+import sys
 import threading
 from typing import cast
 
-from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QApplication, QMainWindow, QMessageBox,
                                QStackedWidget)
 
+from . import __version__
 from . import config as config_mod
 from . import platforms
 from .api import ApiError, GuiApiClient, NetworkError
@@ -19,6 +22,8 @@ from .login import LoginFlow
 from .sessions import normalize_sessions
 from .ui.pages import DashboardPage, LoginPage, SettingsDialog
 from .ui.tray import IDLE_COLOR, TrayIcon, brand_icon
+from .ui.update import DownloadDialog, ForcedDialog, RecommendedDialog
+from .update import KIND_FORCED, KIND_RECOMMENDED, Updater
 
 LOG = logging.getLogger(__name__)
 
@@ -26,6 +31,8 @@ LOGIN_POLL_INTERVAL_MS = 2500
 SESSION_POLL_INTERVAL_MS = 10_000
 SESSION_POLL_CAPTURING_MS = 5_000
 CAPTURE_STATS_INTERVAL_MS = 1_000
+UPDATE_CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000
+UPDATE_CHECK_DELAY_MS = 3_000
 LOGIN_WINDOW_SIZE = (380, 220)
 MONITOR_WINDOW_SIZE = (120, 120)
 
@@ -334,7 +341,7 @@ class Controller(QObject):
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, controller: Controller, parent=None):
+    def __init__(self, controller: Controller, *, updater=None, parent=None):
         super().__init__(parent)
         self.controller = controller
         self.setWindowTitle('会参谋')
@@ -343,6 +350,18 @@ class MainWindow(QMainWindow):
         self._handling_minimize = False
         self._quit_pending = False
         self._quit_ticks = 0
+        self._apply_pending = False
+        self._frozen = bool(getattr(sys, 'frozen', False))
+        self._available_decision = None
+        self._pending_recommended = None
+        self._download_decision = None
+        self._ready_decision = None
+        self._manual_check = False
+        self._recommended_dialog = None
+        self._force_dialog = None
+        self._download_dialog = None
+        self.updater = updater if updater is not None else Updater(
+            controller.store, __version__, parent=self)
         self._app = _qt_app()
         self.stack = QStackedWidget()
         self.setCentralWidget(self.stack)
@@ -377,11 +396,27 @@ class MainWindow(QMainWindow):
         self.tray.connect_requested.connect(self._tray_connect)
         self.tray.disconnect_requested.connect(self.controller.do_stop_capture)
         self.tray.settings_requested.connect(self._tray_settings)
+        self.tray.check_updates_requested.connect(
+            lambda: self._check_updates(manual=True))
+        self.tray.update_requested.connect(self._on_update_action)
+        self.tray.about_requested.connect(self._show_about)
         self.tray.quit_requested.connect(self._tray_quit)
         self.dashboard_page.visual_state_changed.connect(self._on_visual_state)
         if self._app is not None:
             self._app.installEventFilter(self)
             self._app.applicationStateChanged.connect(self._on_app_state)
+
+        self.updater.available.connect(self._on_update_available)
+        self.updater.progress.connect(self._on_update_progress)
+        self.updater.ready.connect(self._on_update_ready)
+        self.updater.failed.connect(self._on_update_failed)
+        self.updater.state_changed.connect(lambda _state: self._sync_tray_update())
+        self._update_timer = QTimer(self)
+        self._update_timer.setInterval(UPDATE_CHECK_INTERVAL_MS)
+        self._update_timer.timeout.connect(self._check_updates)
+        if self._frozen:
+            self._update_timer.start()
+            QTimer.singleShot(UPDATE_CHECK_DELAY_MS, self._check_updates)
 
         controller.page_changed.connect(self._on_page_changed)
         controller.login_started.connect(
@@ -392,6 +427,7 @@ class MainWindow(QMainWindow):
         controller.capture_started.connect(self.dashboard_page.start_run)
         controller.capture_stats.connect(self.dashboard_page.update_stats)
         controller.capture_finished.connect(self._on_capture_finished)
+        controller.update_required.connect(self._on_update_required)
         self.settings_page.saved.connect(self._save_server)
         self.settings_page.logout_clicked.connect(
             lambda: controller.run_async(controller.do_logout))
@@ -476,6 +512,233 @@ class MainWindow(QMainWindow):
         if self._request_quit():
             self._close_and_quit()
 
+    # -- updates --------------------------------------------------------------
+
+    def _check_updates(self, manual=False):
+        self._manual_check = manual
+        if not self.updater.start_check():
+            if manual:
+                self.dashboard_page.set_error('正在检查更新，请稍候')
+            return
+        if manual:
+            self.dashboard_page.set_error('正在检查更新…')
+
+    def _sync_tray_update(self):
+        state = self.updater.state
+        if state == 'downloading':
+            self.tray.set_update('正在下载更新…', enabled=False)
+        elif state == 'ready':
+            self.tray.set_update('重启以完成更新', enabled=True)
+        elif self.controller.state == 'update_required':
+            self.tray.set_update('需要更新', enabled=True)
+        elif state == 'available':
+            version = (self._available_decision or {}).get('version')
+            self.tray.set_update(
+                f'有新版本 {version}' if version else '有新版本', enabled=True)
+        elif state == 'failed':
+            self.tray.set_update('更新失败，点击重试', enabled=True)
+        else:
+            self.tray.set_update(None)
+
+    def _on_update_action(self):
+        if self.updater.state == 'ready':
+            self._apply_update()
+        elif self.updater.state == 'downloading':
+            return
+        elif self.controller.state == 'update_required':
+            self._maybe_show_forced_dialog()
+        elif self._available_decision is not None:
+            self._show_recommended(self._available_decision)
+        else:
+            self._check_updates(manual=True)
+
+    def _on_update_available(self, decision):
+        self._manual_check = False
+        self._available_decision = decision
+        self._sync_tray_update()
+        kind = decision.get('kind')
+        if kind == KIND_FORCED:
+            already_required = self.controller.state == 'update_required'
+            self.controller.enter_update_required({
+                'min_supported': decision.get('min_supported'),
+                'version': decision.get('version'),
+                'notes_url': decision.get('notes_url'),
+            })
+            if already_required:
+                self._maybe_show_forced_dialog()
+        elif kind == KIND_RECOMMENDED:
+            if self.controller.capturing:
+                self._pending_recommended = decision
+            else:
+                self._show_recommended(decision)
+
+    def _on_update_required(self, info):
+        self._sync_tray_update()
+        if self._frozen and self.updater.state == 'idle':
+            self._check_updates()
+        self._maybe_show_forced_dialog()
+
+    def _maybe_show_forced_dialog(self):
+        if self.controller.capturing:
+            return
+        if self.controller.state != 'update_required':
+            return
+        self._show_forced_dialog()
+
+    def _show_forced_dialog(self, *, can_download=None):
+        decision = self._available_decision or {}
+        info = self.controller.update_info or {}
+        version = decision.get('version') or info.get('version')
+        min_supported = (info.get('min_supported') or
+                         decision.get('min_supported') or '?')
+        notes_url = decision.get('notes_url') or info.get('notes_url') or ''
+        if can_download is None:
+            can_download = bool(decision.get('asset'))
+        if self._force_dialog is not None:
+            shown_download = self._force_dialog.update_button.isVisibleTo(
+                self._force_dialog)
+            if shown_download == can_download:
+                return
+            self._force_dialog.allow_close()
+            self._force_dialog.reject()
+            self._force_dialog = None
+        dialog = ForcedDialog(min_supported, version=version,
+                              can_download=can_download,
+                              notes_url=notes_url, parent=self)
+        dialog.update_requested.connect(self._on_forced_update_clicked)
+        dialog.quit_requested.connect(self._tray_quit)
+        dialog.finished.connect(lambda _code: self._clear_force_dialog(dialog))
+        self._force_dialog = dialog
+        dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
+
+    def _clear_force_dialog(self, dialog):
+        if self._force_dialog is dialog:
+            self._force_dialog = None
+
+    def _on_forced_update_clicked(self):
+        if self.updater.state == 'ready':
+            self._apply_update()
+            return
+        decision = self._available_decision
+        if decision and decision.get('asset'):
+            self._start_download(decision)
+        else:
+            self._check_updates(manual=True)
+
+    def _show_recommended(self, decision):
+        if self._recommended_dialog is not None:
+            return
+        dialog = RecommendedDialog(decision.get('version', ''),
+                                   notes_url=decision.get('notes_url') or '',
+                                   parent=self)
+        dialog.update_requested.connect(
+            lambda: self._start_download(decision))
+        dialog.deferred.connect(lambda: self._defer_update(decision))
+        dialog.finished.connect(
+            lambda _code: self._clear_recommended_dialog(dialog))
+        self._recommended_dialog = dialog
+        dialog.show()
+
+    def _clear_recommended_dialog(self, dialog):
+        if self._recommended_dialog is dialog:
+            self._recommended_dialog = None
+
+    def _defer_update(self, decision):
+        self.updater.defer(decision)
+
+    def _start_download(self, decision):
+        asset = decision.get('asset') if decision else None
+        if not asset:
+            url = decision.get('notes_url') if decision else ''
+            if url:
+                QDesktopServices.openUrl(QUrl(url))
+            return
+        self._download_decision = decision
+        self._close_recommended_dialog()
+        self._close_force_dialog()
+        self._close_download_dialog()
+        dialog = DownloadDialog(decision.get('version', ''), parent=self)
+        self._download_dialog = dialog
+        dialog.show()
+        if not self.updater.start_download(decision):
+            self._close_download_dialog()
+            self.dashboard_page.set_error('更新正在准备中，请稍候')
+
+    def _on_update_progress(self, received, total):
+        if self._download_dialog is not None:
+            self._download_dialog.set_progress(received, total)
+
+    def _on_update_ready(self, result):
+        self._close_download_dialog()
+        decision = result.get('decision') or self._download_decision or {}
+        self._ready_decision = decision
+        self._sync_tray_update()
+        if decision.get('kind') == KIND_FORCED or \
+                self.controller.state == 'update_required':
+            self._apply_update()
+            return
+        answer = QMessageBox.question(
+            self, '更新已下载', '更新已下载，现在重启以完成安装？',
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes)
+        if answer == QMessageBox.StandardButton.Yes:
+            self._apply_update()
+
+    def _on_update_failed(self, payload):
+        self._close_download_dialog()
+        self._sync_tray_update()
+        stage = payload.get('stage')
+        message = str(payload.get('error') or '未知错误')
+        if stage == 'check':
+            if self._manual_check:
+                self._manual_check = False
+                QMessageBox.information(self, '检查更新',
+                                        f'检查更新失败：{message}')
+            return
+        decision = payload.get('decision') or self._download_decision or {}
+        if decision.get('kind') == KIND_FORCED or \
+                self.controller.state == 'update_required':
+            QMessageBox.warning(self, '更新失败',
+                                f'自动更新失败：{message}\n请手动下载并安装。')
+            self._show_forced_dialog(can_download=False)
+        else:
+            QMessageBox.warning(self, '更新失败',
+                                f'更新下载失败：{message}')
+
+    def _close_recommended_dialog(self):
+        if self._recommended_dialog is not None:
+            dialog = self._recommended_dialog
+            self._recommended_dialog = None
+            dialog.reject()
+
+    def _close_force_dialog(self):
+        if self._force_dialog is not None:
+            dialog = self._force_dialog
+            self._force_dialog = None
+            dialog.allow_close()
+            dialog.reject()
+
+    def _close_download_dialog(self):
+        if self._download_dialog is not None:
+            dialog = self._download_dialog
+            self._download_dialog = None
+            dialog.allow_close()
+            dialog.reject()
+
+    def _apply_update(self):
+        if self._apply_pending:
+            return
+        self._apply_pending = True
+        if self._request_quit():
+            self._close_and_quit()
+        elif not self._quit_pending:
+            self._apply_pending = False
+
+    def _show_about(self):
+        QMessageBox.about(self, '关于会参谋', f'会参谋客户端 {__version__}')
+
     def _request_quit(self):
         """True when the app may quit now; False when deferred or cancelled."""
         if self._quit_pending:
@@ -504,6 +767,22 @@ class MainWindow(QMainWindow):
             self._close_and_quit()
 
     def _close_and_quit(self):
+        if self._apply_pending:
+            try:
+                outcome = self.updater.commit()
+            except Exception as exc:  # noqa: BLE001 - manual fallback keeps app alive
+                self._apply_pending = False
+                LOG.exception('update commit failed')
+                QMessageBox.critical(
+                    self, '更新失败',
+                    f'更新未能完成：{exc}\n请手动下载并安装新版本。')
+                return
+            self._apply_pending = False
+            if outcome == 'deferred':
+                QMessageBox.information(
+                    self, '更新已就绪',
+                    '更新已就绪，重新打开会参谋后生效。')
+                return
         LOG.info('quitting')
         if self._app is not None:
             self._app.quit()
@@ -561,6 +840,12 @@ class MainWindow(QMainWindow):
             self._session_timer.setInterval(SESSION_POLL_CAPTURING_MS)
             self._session_timer.start()
             self._stats_timer.start()
+        elif state == 'update_required':
+            self._session_timer.stop()
+            self._login_timer.stop()
+            if self.controller.job is None:
+                self._stats_timer.stop()
+            self._sync_tray_update()
         else:
             self._session_timer.stop()
             if self.controller.job is None:
@@ -606,8 +891,14 @@ class MainWindow(QMainWindow):
         if isinstance(result, dict) and result.get('error'):
             note = result['error']
         self.dashboard_page.set_error(note)
-        if self.controller.state != 'update_required':
-            self._poll_sessions()
+        if self.controller.state == 'update_required':
+            self._maybe_show_forced_dialog()
+            return
+        self._poll_sessions()
+        if self._pending_recommended is not None:
+            decision = self._pending_recommended
+            self._pending_recommended = None
+            self._show_recommended(decision)
 
 
 def run(argv=None):

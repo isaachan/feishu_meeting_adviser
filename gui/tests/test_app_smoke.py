@@ -8,7 +8,7 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 try:
     import PySide6  # noqa: F401
-    from PySide6.QtCore import Qt
+    from PySide6.QtCore import QObject, Qt, Signal
     from PySide6.QtWidgets import (QApplication, QLabel, QMessageBox,
                                    QPushButton)
     PYSIDE_READY = True
@@ -128,6 +128,85 @@ class AppSmokeTests(unittest.TestCase):
         self.assertIsNone(self.controller.job)
         self.assertEqual(self.controller.state, 'update_required')
         self.assertIsNone(self.controller.do_start_capture(session))
+
+    def _stub_updater(self):
+        stub = StubUpdater()
+        self.window.updater = stub
+        return stub
+
+    def test_apply_update_commits_and_clears_pending(self):
+        stub = self._stub_updater()
+        stub.state = 'ready'
+        self.window._apply_update()
+        self.assertEqual(stub.commit_calls, 1)
+        self.assertFalse(self.window._apply_pending)
+
+    def test_apply_update_deferred_stays_running(self):
+        stub = self._stub_updater()
+        stub.commit_result = 'deferred'
+        with patch.object(QMessageBox, 'information') as info:
+            self.window._apply_update()
+        self.assertEqual(stub.commit_calls, 1)
+        self.assertFalse(self.window._apply_pending)
+        info.assert_called_once()
+
+    def test_apply_update_error_falls_back_to_manual(self):
+        stub = self._stub_updater()
+        stub.commit_result = RuntimeError('boom')
+        with patch.object(QMessageBox, 'critical') as critical:
+            self.window._apply_update()
+        self.assertEqual(stub.commit_calls, 1)
+        self.assertFalse(self.window._apply_pending)
+        critical.assert_called_once()
+
+    def test_apply_update_cancelled_while_capturing_stays(self):
+        self.login_with_stored_token()
+        self.controller.do_poll_sessions()
+        session = self.client.sessions_payload['sessions'][0]
+        self.controller.do_start_capture(session)
+        stub = self._stub_updater()
+        with patch.object(QMessageBox, 'question',
+                          return_value=QMessageBox.StandardButton.No):
+            self.window._apply_update()
+        self.assertEqual(stub.commit_calls, 0)
+        self.assertFalse(self.window._apply_pending)
+        self.assertFalse(self.window._quit_pending)
+
+    def test_forced_update_defers_dialog_until_capture_ends(self):
+        self.login_with_stored_token()
+        self.controller.do_poll_sessions()
+        session = self.client.sessions_payload['sessions'][0]
+        self.controller.do_start_capture(session)
+        self.controller.enter_update_required({'min_supported': '0.1.6'})
+        self.assertIsNone(self.window._force_dialog)
+        self.controller.job.finish()
+        self.controller.poll_capture_stats()
+        self.assertIsNotNone(self.window._force_dialog)
+        self.window._close_force_dialog()
+
+    def test_forced_available_enters_required_and_shows_dialog(self):
+        self._stub_updater()
+        self.window._on_update_available({
+            'kind': 'forced', 'version': '0.1.7', 'min_supported': '0.1.6',
+            'asset': {'url': 'https://x/y.zip'}, 'notes_url': ''})
+        self.assertEqual(self.controller.state, 'update_required')
+        self.assertIsNotNone(self.window._force_dialog)
+        self.window._close_force_dialog()
+
+    def test_recommended_available_defers_while_capturing(self):
+        self.login_with_stored_token()
+        self.controller.do_poll_sessions()
+        session = self.client.sessions_payload['sessions'][0]
+        self.controller.do_start_capture(session)
+        self._stub_updater()
+        decision = {'kind': 'recommended', 'version': '0.1.7',
+                    'asset': {'url': 'https://x/y.zip'}, 'notes_url': ''}
+        self.window._on_update_available(decision)
+        self.assertIsNone(self.window._recommended_dialog)
+        self.controller.job.finish()
+        self.controller.poll_capture_stats()
+        self.assertIsNotNone(self.window._recommended_dialog)
+        self.window._close_recommended_dialog()
 
     def test_settings_saves_auto_connect_and_server_change_relogs(self):
         self.login_with_stored_token()
@@ -415,6 +494,44 @@ class ScriptedClient:
 
     def logout(self, token):
         return {'ok': True}
+
+
+if PYSIDE_READY:
+    class StubUpdater(QObject):
+        available = Signal(dict)
+        progress = Signal(int, int)
+        ready = Signal(dict)
+        failed = Signal(dict)
+        state_changed = Signal(str)
+
+        def __init__(self):
+            super().__init__()
+            self.state = 'idle'
+            self.commit_calls = 0
+            self.commit_result = 'applied'
+            self.defer_calls = []
+            self.check_calls = 0
+            self.download_calls = []
+
+        def start_check(self):
+            self.check_calls += 1
+            return True
+
+        def start_download(self, decision):
+            self.download_calls.append(decision)
+            return True
+
+        def commit(self):
+            self.commit_calls += 1
+            if isinstance(self.commit_result, Exception):
+                raise self.commit_result
+            return self.commit_result
+
+        def defer(self, decision):
+            self.defer_calls.append(decision)
+
+        def is_deferred(self, decision):
+            return False
 
 
 class FakeJob:
