@@ -60,10 +60,11 @@ class MemoryStoreTests(unittest.TestCase):
 
     def test_keyring_store_falls_back_to_memory(self):
         store = config.KeyringConfigStore()
-        store.set('server_url', 'https://x')
-        self.assertEqual(store.get('server_url'), 'https://x')
-        store.delete('server_url')
-        self.assertIsNone(store.get('server_url'))
+        with mock.patch.dict(sys.modules, {'keyring': _BrokenKeyring()}):
+            store.set('server_url', 'https://x')
+            self.assertEqual(store.get('server_url'), 'https://x')
+            store.delete('server_url')
+            self.assertIsNone(store.get('server_url'))
 
 
 class _FakeKeyring:
@@ -117,6 +118,39 @@ class LegacyServiceMigrationTests(unittest.TestCase):
         self.assertEqual(config.load_state(store),
                          {'server_url': None, 'device_token': None,
                           'auto_connect': False})
+
+    def test_migration_runs_once_so_cleared_credentials_stay_cleared(self):
+        self.fake.items[(config.LEGACY_SERVICE, config.KEY_SERVER_URL)] = \
+            'http://meeting-advisor.nioint.com'
+        self.fake.items[(config.LEGACY_SERVICE, config.KEY_DEVICE_TOKEN)] = 'dt-old'
+        store = config.KeyringConfigStore()
+        config.migrate_legacy_service(store)
+        config.clear_device_token(store)
+        config.migrate_legacy_service(store)  # next startup must not re-import
+        self.assertIsNone(store.get(config.KEY_DEVICE_TOKEN))
+        self.assertEqual(store.get(config.KEY_LEGACY_MIGRATED), 'true')
+
+    def test_upgrades_obsolete_default_url_and_drops_token(self):
+        old = config.OBSOLETE_DEFAULT_SERVER_URLS[0]
+        self.fake.items[(config.SERVICE, config.KEY_SERVER_URL)] = old
+        self.fake.items[(config.SERVICE, config.KEY_DEVICE_TOKEN)] = 'dt-old'
+        store = config.KeyringConfigStore()
+        config.upgrade_obsolete_default_url(store)
+        self.assertEqual(store.get(config.KEY_SERVER_URL), config.DEFAULT_SERVER_URL)
+        self.assertIsNone(store.get(config.KEY_DEVICE_TOKEN))
+
+    def test_default_store_upgrades_obsolete_default_url(self):
+        old = config.OBSOLETE_DEFAULT_SERVER_URLS[0]
+        self.fake.items[(config.SERVICE, config.KEY_SERVER_URL)] = old
+        store = config.default_store()
+        self.assertEqual(store.get(config.KEY_SERVER_URL), config.DEFAULT_SERVER_URL)
+
+    def test_keeps_custom_server_url(self):
+        self.fake.items[(config.SERVICE, config.KEY_SERVER_URL)] = \
+            'http://127.0.0.1:8380'
+        store = config.KeyringConfigStore()
+        config.upgrade_obsolete_default_url(store)
+        self.assertEqual(store.get(config.KEY_SERVER_URL), 'http://127.0.0.1:8380')
 
     def test_keyring_failure_falls_back_without_crash(self):
         store = config.KeyringConfigStore()

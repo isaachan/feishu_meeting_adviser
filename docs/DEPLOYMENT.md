@@ -98,7 +98,7 @@ cp scripts/prod.env.example scripts/prod.env
 chmod 600 scripts/prod.env
 ```
 
-`scripts/prod.env` 是 shell 格式，仅保存可信的配置内容，不提交 Git。按需设置 `JIRA_URL`、`OPENCODE_MODEL`、`OPENCODE_AUTH`、`OPENCODE_PROVIDER_CONFIG`、`SKILLS_DIR`；更换 LLM 模型的步骤见 [PROD_MODEL_SWITCH](PROD_MODEL_SWITCH.md)。将已有 `prod.env` 的 `PUBLIC_BASE_URL`、`INGEST_URL` 更新为 `prod.env.example` 中的新地址。`ADMIN_USERS` 为必填的运维台白名单（逗号分隔飞书 `user_id`）；会话保存在内存中，默认有效期 48 小时，重启后需重新登录。默认真实模型 `REMOTE_BACKEND=opencode`；如需先验收假模型，可暂设 `fake`。已保存旧地址的 GUI 客户端需手动改为 `http://meetingadvisor-admin.nioint.com` 并重新登录。
+`scripts/prod.env` 是 shell 格式，仅保存可信的配置内容，不提交 Git。按需设置 `JIRA_URL`、`OPENCODE_MODEL`、`OPENCODE_AUTH`、`OPENCODE_PROVIDER_CONFIG`、`SKILLS_DIR`；更换 LLM 模型的步骤见 [PROD_MODEL_SWITCH](PROD_MODEL_SWITCH.md)。将已有 `prod.env` 的 `PUBLIC_BASE_URL`、`INGEST_URL` 更新为 `prod.env.example` 中的新地址。`ADMIN_USERS` 为必填的运维台白名单（逗号分隔飞书 `user_id`）；会话保存在内存中，默认有效期 48 小时，重启后需重新登录。默认真实模型 `REMOTE_BACKEND=opencode`；如需先验收假模型，可暂设 `fake`。已保存旧默认地址的 GUI 客户端会在启动时自动升级到 `http://meetingadvisor-admin.nioint.com` 并清空旧设备凭据，需重新登录。
 
 ### 7.2 部署、停止与升级
 
