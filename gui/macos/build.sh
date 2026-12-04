@@ -41,6 +41,7 @@ iconutil -c icns "$iconset" -o "$gui/build/MeetingAdvisor.icns"
     --distpath "$gui/dist/macos" --workpath "$gui/build/pyinstaller" \
     --specpath "$gui/build" \
     --collect-all sounddevice --collect-all keyring \
+    --copy-metadata gui \
     --hidden-import recorder.audio.sck_capture \
     --hidden-import recorder.audio.macos_mic \
     --hidden-import recorder.audio.macos_mute \
