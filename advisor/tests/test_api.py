@@ -503,11 +503,11 @@ class CreateSessionTests(ApiBase):
 
         results = []
         first = threading.Thread(target=lambda: results.append(
-            self.api.with_idempotency('race-key', action)))
+            self.api.with_idempotency('race-key', 'race', {'n': 1}, action)))
         first.start()
         self.assertTrue(first_entered.wait(2))
         second = threading.Thread(target=lambda: results.append(
-            self.api.with_idempotency('race-key', action)))
+            self.api.with_idempotency('race-key', 'race', {'n': 1}, action)))
         second.start()
         time.sleep(0.05)
         release.set()
@@ -517,6 +517,21 @@ class CreateSessionTests(ApiBase):
         self.assertEqual(len(results), 2)
         self.assertEqual([replay for _, replay in results].count(True), 1)
         self.assertEqual(results[0][0], results[1][0])
+
+    def test_same_key_different_body_conflicts(self):
+        self.join(key='fixed-key', no='123456789')
+        status, body = self.post_error(
+            '/sessions', {'owner_open_id': 'ou_A',
+                          'meeting_ref': {'no': '987654321'}}, key='fixed-key')
+        self.assertEqual((status, body['error']['code']), (409, 'operation_conflict'))
+
+    def test_same_key_across_endpoints_conflicts(self):
+        self.join(key='shared-key')
+        status, body = self.post_error(
+            '/subscription-requests',
+            {'subscriber_open_id': 'ou_B', 'meeting_no': '123456789'},
+            key='shared-key')
+        self.assertEqual((status, body['error']['code']), (409, 'operation_conflict'))
 
     def test_join_during_draining_is_rejected(self):
         _, first = self.join(key='drain-1')

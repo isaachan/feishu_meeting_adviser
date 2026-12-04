@@ -250,6 +250,12 @@ def _upgrade_v13_to_v14(db) -> None:
                    "AND state IN ('pending','sending')", (row['uuid'],))
 
 
+def _upgrade_v14_to_v15(db) -> None:
+    """v14→v15: bind idempotency keys to a request fingerprint."""
+    if 'fingerprint' not in _columns(db, 'idempotency'):
+        db.execute('ALTER TABLE idempotency ADD COLUMN fingerprint TEXT')
+
+
 MIGRATIONS = (
     (3, _upgrade_v3_to_v4),
     (4, _upgrade_v4_to_v5),
@@ -262,6 +268,7 @@ MIGRATIONS = (
     (11, _upgrade_v11_to_v12),
     (12, _upgrade_v12_to_v13),
     (13, _upgrade_v13_to_v14),
+    (14, _upgrade_v14_to_v15),
 )
 
 
@@ -383,13 +390,17 @@ class SessionStore:
 
     @_locked
     def idempotent_response(self, key):
-        """Previously stored response for an idempotency key, or None."""
-        raw = self.idempotency.response(key)
-        return json.loads(raw) if raw is not None else None
+        """``(fingerprint, stored response)`` for an idempotency key, or None."""
+        row = self.idempotency.response(key)
+        if row is None:
+            return None
+        fingerprint, raw = row
+        return fingerprint, json.loads(raw)
 
-    def save_idempotent_response(self, key, response, *, now):
+    def save_idempotent_response(self, key, fingerprint, response, *, now):
         with self.unit_of_work() as tx:
-            tx.idempotency.save(key, json.dumps(response, ensure_ascii=False),
+            tx.idempotency.save(key, fingerprint,
+                                json.dumps(response, ensure_ascii=False),
                                 now_ns=int(now * 1e9))
 
     # -- bot operations (Bot control plane durability) ---------------------

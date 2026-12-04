@@ -14,7 +14,7 @@ from .errors import StateError, StorageError
 from .control import SCHEMA as CONTROL_SCHEMA
 from .models import JobState, ReplyState
 
-SCHEMA_VERSION = 14
+SCHEMA_VERSION = 15
 
 # Synthetic calendar id for instant meetings that have no calendar event. The
 # recorder/ingest binding stays ``<calendar_id>/<event_id>``; for instant
@@ -96,7 +96,8 @@ SCHEMA = (
         key TEXT PRIMARY KEY, value TEXT NOT NULL,
         updated_ns INTEGER NOT NULL, updated_by TEXT NOT NULL DEFAULT 'admin')''',
     '''CREATE TABLE idempotency (
-        key TEXT PRIMARY KEY, response TEXT NOT NULL, created_ns INTEGER NOT NULL)''',
+        key TEXT PRIMARY KEY, fingerprint TEXT, response TEXT NOT NULL,
+        created_ns INTEGER NOT NULL)''',
     '''CREATE TABLE gui_devices (
         token_sha256 TEXT PRIMARY KEY, open_id TEXT NOT NULL,
         user_name TEXT, user_email TEXT,
@@ -806,15 +807,15 @@ class IdempotencyRepository:
     def __init__(self, connection: sqlite3.Connection):
         self.connection = connection
 
-    def response(self, key: str) -> str | None:
+    def response(self, key: str) -> tuple[str | None, str] | None:
         row = self.connection.execute(
-            'SELECT response FROM idempotency WHERE key=?', (key,)).fetchone()
-        return row['response'] if row else None
+            'SELECT fingerprint,response FROM idempotency WHERE key=?', (key,)).fetchone()
+        return (row['fingerprint'], row['response']) if row else None
 
-    def save(self, key: str, response: str, *, now_ns: int) -> None:
+    def save(self, key: str, fingerprint: str, response: str, *, now_ns: int) -> None:
         self.connection.execute(
-            'INSERT OR IGNORE INTO idempotency(key,response,created_ns) VALUES (?,?,?)',
-            (key, response, now_ns))
+            'INSERT OR IGNORE INTO idempotency(key,fingerprint,response,created_ns) '
+            'VALUES (?,?,?,?)', (key, fingerprint, response, now_ns))
 
 
 class ControlRepository:

@@ -1,5 +1,7 @@
 # 待办
 
+- [x] **T31 · 幂等键绑定请求指纹（Uncle Bob review #1）**（2026-12-05 完成）：通用幂等原本只按裸 `X-Idempotency-Key` 判定，同一 key 被不同请求（接口/路径参数/请求体）复用时会把前一个响应直接还回去。`ApiAdvisor.with_idempotency` 改为按 `digest([scope, request])` 校验，同 key 不同请求返回 409 `operation_conflict`；`idempotency` 表新增 `fingerprint` 列（schema v15；历史行 NULL 时兼容重放），与 control-plane `bot_operations` 的 fingerprint 语义对齐。测试：advisor 333、integrations 45（skip 2）、scripts 9、prompt-studio 127 全绿；ruff/pyright 通过。
+
 - [x] **T30 · 发布 gui 0.1.7 并强制 0.1.7**（2026-12-04 完成）：修复 0.1.6 更新检查 SSL 失败后，`gui/pyproject.toml` 的 `project.version` 与 `[tool.gui.release] min_supported` 同时升到 0.1.7；旧客户端收到 426 后经「打开下载页」手动安装一次，新客户端恢复正常自更新。advisor 代码不变，但需部署/重启以读取新的 `min_supported`。
 
 - [x] **T29 · 修复打包客户端更新检查的 SSL 证书校验失败**（2026-12-04 完成）：0.1.6 打包形态拉取 GitHub `latest.json` 报 `CERTIFICATE_VERIFY_FAILED: unable to get local issuer certificate`，原因是 PyInstaller 目标机没有 Python CA bundle。`gui/src/gui/api.py` 改为用 `truststore` 走系统信任库（macOS Keychain / Windows 证书库，覆盖企业代理根证书），`certifi` 兜底；两个平台构建显式收集 `certifi` 数据。测试：`test_api` 新增 SSL 上下文校验，gui 145 个测试与 integrations 全绿。

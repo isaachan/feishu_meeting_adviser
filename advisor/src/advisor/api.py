@@ -18,6 +18,7 @@ from .control import record_effect
 from .errors import StateError, StorageError
 from .feishu_docs import DocsFetch
 from .gui_policy import GuiPolicy
+from .models import digest
 from .persistence import ADHOC_CALENDAR_ID, meeting_instance_key
 from .store import SessionStore
 
@@ -183,17 +184,22 @@ class AdvisorApi:
         from .control_api import BotControlApi
         self.bot_control = BotControlApi(self)
 
-    def with_idempotency(self, key, action):
+    def with_idempotency(self, key, scope, request, action):
         if not key or not isinstance(key, str) or len(key) > 128:
             raise ApiError(400, 'bad_message', 'missing or invalid idempotency key')
+        fingerprint = digest([scope, request])
         with self._idempotency_guard:
             lock = self._idempotency_locks.setdefault(key, threading.Lock())
         with lock:
             cached = self.store.idempotent_response(key)
             if cached is not None:
-                return cached, True
+                stored_fingerprint, cached_response = cached
+                if stored_fingerprint is not None and stored_fingerprint != fingerprint:
+                    raise ApiError(409, 'operation_conflict',
+                                   'idempotency key reused for a different request')
+                return cached_response, True
             response = action()
-            self.store.save_idempotent_response(key, response, now=self.clock())
+            self.store.save_idempotent_response(key, fingerprint, response, now=self.clock())
             return response, False
 
     # -- POST /sessions ------------------------------------------------------
@@ -1038,17 +1044,21 @@ def build_api_server(api: AdvisorApi, host='127.0.0.1', port=8380,
             if parsed.path == '/admin/supervisors':
                 body = self._read_json()
                 self._run(lambda: api.with_idempotency(
-                    key, lambda: api.admin_put_supervisor(body)))
+                    key, 'admin_put_supervisor', body,
+                    lambda: api.admin_put_supervisor(body)))
                 return
             if parsed.path == '/admin/config':
                 body = self._read_json()
                 self._run(lambda: api.with_idempotency(
-                    key, lambda: api.admin_put_config(body)))
+                    key, 'admin_put_config', body,
+                    lambda: api.admin_put_config(body)))
                 return
 
             def run(body):
                 if parsed.path == '/sessions':
-                    return api.with_idempotency(key, lambda: api.create_session(body))
+                    return api.with_idempotency(
+                        key, 'create_session', body,
+                        lambda: api.create_session(body))
                 if parsed.path.startswith('/sessions/') and parsed.path.endswith('/end'):
                     session_id = parsed.path[len('/sessions/'):-len('/end')]
                     return api.end_session(session_id, body), False
@@ -1058,16 +1068,22 @@ def build_api_server(api: AdvisorApi, host='127.0.0.1', port=8380,
                         number = int(request_no)
                     except ValueError:
                         raise ApiError(404, 'not_found', 'bad request number') from None
-                    return api.with_idempotency(key, lambda: api.decide_subscription(number, body))
+                    return api.with_idempotency(
+                        key, f'decide_subscription:{number}', body,
+                        lambda: api.decide_subscription(number, body))
                 if parsed.path.startswith('/subscriptions/') and parsed.path.endswith('/revoke'):
                     request_no = parsed.path[len('/subscriptions/'):-len('/revoke')]
                     try:
                         number = int(request_no)
                     except ValueError:
                         raise ApiError(404, 'not_found', 'bad request number') from None
-                    return api.with_idempotency(key, lambda: api.revoke_subscription(number, body))
+                    return api.with_idempotency(
+                        key, f'revoke_subscription:{number}', body,
+                        lambda: api.revoke_subscription(number, body))
                 if parsed.path == '/subscription-requests':
-                    return api.with_idempotency(key, lambda: api.create_subscription(body))
+                    return api.with_idempotency(
+                        key, 'create_subscription', body,
+                        lambda: api.create_subscription(body))
                 if parsed.path.startswith('/outbox/') and parsed.path.endswith('/result'):
                     uuid = parsed.path[len('/outbox/'):-len('/result')]
                     return api.outbox_result(uuid, body), False

@@ -4,7 +4,7 @@ from pathlib import Path
 import sqlite3
 import tempfile
 
-from advisor.persistence import meeting_instance_key
+from advisor.persistence import SCHEMA_VERSION, meeting_instance_key
 from advisor.store import SessionStore
 
 V4_SESSIONS = '''CREATE TABLE sessions (
@@ -96,7 +96,7 @@ class MigrationTests(unittest.TestCase):
     def test_v4_upgrades_to_v5_in_place(self):
         store = self.open()
         version = store._db.execute('PRAGMA user_version').fetchone()[0]
-        self.assertEqual(version, 14)
+        self.assertEqual(version, SCHEMA_VERSION)
         jobs_columns = {row['name']
                         for row in store._db.execute('PRAGMA table_info(jobs)')}
         self.assertIn('timings', jobs_columns)
@@ -145,7 +145,7 @@ class MigrationTests(unittest.TestCase):
         SessionStore.initialize(fresh)
         store = SessionStore(fresh)
         self.addCleanup(store.close)
-        self.assertEqual(store._db.execute('PRAGMA user_version').fetchone()[0], 14)
+        self.assertEqual(store._db.execute('PRAGMA user_version').fetchone()[0], SCHEMA_VERSION)
 
     def test_v9_adds_app_config_table(self):
         # fresh v10 db downgraded to v9 (drop app_config) then reopened
@@ -156,7 +156,7 @@ class MigrationTests(unittest.TestCase):
             db.execute('PRAGMA user_version=9')
         store = SessionStore(v9)
         self.addCleanup(store.close)
-        self.assertEqual(store._db.execute('PRAGMA user_version').fetchone()[0], 14)
+        self.assertEqual(store._db.execute('PRAGMA user_version').fetchone()[0], SCHEMA_VERSION)
         self.assertIsNone(store.app_config_value('idle_timeout_s'))
         row = store.put_app_config('idle_timeout_s', 1200, now=2.0)
         self.assertEqual((row['key'], row['value'], row['updated_by']),
@@ -192,7 +192,7 @@ class MigrationTests(unittest.TestCase):
         self.addCleanup(store.close)
         cols = {row['name'] for row in store._db.execute('PRAGMA table_info(sessions)')}
         self.assertTrue({'owner_presence', 'observed_at', 'vc_meeting_id'} <= cols)
-        self.assertEqual(store._db.execute('PRAGMA user_version').fetchone()[0], 14)
+        self.assertEqual(store._db.execute('PRAGMA user_version').fetchone()[0], SCHEMA_VERSION)
 
     def test_legacy_requested_rows_get_deadlines_and_single_claim(self):
         with sqlite3.connect(self.path) as db:

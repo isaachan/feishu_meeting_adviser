@@ -27,6 +27,7 @@ FINAL_COLUMNS = {
     'outbox': {'delivery_deadline_at'},
     'subscriptions': {'approval_deadline_at', 'closed_by'},
     'users': {'user_id'},
+    'idempotency': {'fingerprint'},
 }
 FINAL_TABLES = {'app_config', 'session_claims', 'supervisor_grants',
                 'bot_operations', 'bot_notifications'}

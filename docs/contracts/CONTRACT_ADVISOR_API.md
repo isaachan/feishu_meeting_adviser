@@ -1,5 +1,6 @@
 # Advisor 内部 API 契约（bot ↔ advisor）
 
+> **v2.15（2026-12-05）**：幂等键绑定请求指纹（修复 review #1）——advisor 现在的 `idempotency` 记录 `digest([接口/路径参数, 请求体])`；同 `X-Idempotency-Key` 同请求照旧重放，同 key 不同请求改为 409 `operation_conflict`，不再把前一个响应错发。schema v15 新增 `idempotency.fingerprint`（历史行 NULL 时兼容重放）。语义与 §11 `bot_operations` 的 fingerprint 校验对齐。
 > **v2.14（2026-12-04）**：新增 §12 官网公开统计 `GET /public-stats`（additive）：只返回四个聚合值，由生产 nginx 仅放行官网服务器 IP；官网服务器定时拉取后静态发布，见 [PUBLIC_STATS](../plans/PUBLIC_STATS.md)。
 > **v2.13（2026-12-03）**：§3.1 `GET /sessions` 每项新增 `instance_key`（即会话的 `meeting_instance_key`，additive）：bot 用它与 `GET /meetings` 的场次 `instance_key` 精确匹配"已入会"场次，在会议列表对已入会场次展示「停止会参谋」按钮。忽略该字段的消费端不受影响。advisor/bot 同仓同步。
 >
@@ -34,7 +35,7 @@
 ## 1. 传输与通用约定
 
 - HTTP/1.1 JSON，`http://127.0.0.1:8380`，仅 localhost（v1 无认证，受信边界内；拆机部署时补服务间认证）。
-- 所有 POST 必须携带 `X-Idempotency-Key`（bot 以 `uuid5(NAMESPACE_URL, message_id + ":" + action)` 派生）：同 key 同请求体 → 重放原响应，不重复执行（语义沿用 llm-gateway `request_id`）。
+- 所有 POST 必须携带 `X-Idempotency-Key`（bot 以 `uuid5(NAMESPACE_URL, message_id + ":" + action)` 派生）：同 key 同请求（接口、路径参数、请求体一致）→ 重放原响应，不重复执行；同 key 不同请求 → 409 `operation_conflict`（语义沿用 llm-gateway `request_id`，v2.15 起 advisor 以请求指纹强制校验）。
 - 请求者身份以字段显式携带（`owner_open_id` / `subscriber_open_id`，bot 从 IM 事件获得），v1 信任 bot。
 - 通用错误体：`{"error": {"code": "...", "message": "..."}}`；HTTP 状态仅作粗分类（400 bad_message / 404 not_found / 409 state / 500 internal）。
 
@@ -43,6 +44,7 @@
 | code | 场景 | bot 行为 |
 |---|---|---|
 | `bad_message` | 字段非法/缺失 | 回用户"指令格式有误" |
+| `operation_conflict`（v2.15） | 同一 `X-Idempotency-Key` 被复用于不同请求（接口/路径参数/请求体不一致）；属客户端 bug，正常重试不会触发 | 不应出现在用户可见路径；按内部错误提示稍后重试 |
 | `not_found` | 会话/订阅请求不存在；或订阅目标会议未命中 | 回用户"未找到该会议或会议已结束" |
 | `authorization_required` | 组织者凭据缺失/失效。飞书变体附 `authorize_url`；NSDP 变体（v1.1）附 `provider:"nsdp"` + `submit_url`（一次性提交链接，见 CONTRACT_AUTH §8）。即时会议兜底时若旧 token 缺 VC scope，intent 为 `instant:<会议号>` | 把授权链接/提交链接转发给小A（NSDP 变体用 NSDP 话术） |
 | `meeting_not_found` | 日历中无此会议，或该会议号无可解析场次（循环系列已结束/该场被删除）；即时会议兜底也未找到调用者正在参加的同号 VC 会议 | 告知原因，并提示即时会议需先进入会议再发送「入会 会议号」 |
