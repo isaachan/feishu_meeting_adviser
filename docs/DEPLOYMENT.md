@@ -122,6 +122,8 @@ scripts/prod-down.sh --drain --timeout 600
 
 升级：先 `prod-down.sh`（必要时带 `--drain`），更新到目标 Git commit，再 `prod-up.sh`。回退同样先停服务，切回已验证的旧 commit 再运行 `prod-up.sh`；若涉及数据库结构变化，须同时评估并恢复兼容的数据备份。每个服务均可通过 `sudo systemctl restart meeting-advisor@bot` 等命令单独重启；单独重启 advisor 之前同样需要确认没有活跃或排空中的会议。
 
+**GUI 版本门**：`prod-run.sh` 与 `local-up.sh` 给 advisor 传 `--gui-policy "$ROOT/gui/pyproject.toml"`，策略来自部署 commit 的 `[tool.gui.release] min_supported`。显式传入但文件缺失、TOML 非法或版本串不是 `X.Y.Z` 时，advisor 启动即失败（fail-fast），部署时确认路径与 Git checkout 顺序。`min_supported` 升高后，低于该版本的客户端会在全部 `/gui/*` 收到 426 `upgrade_required`：重启 advisor 前确认没有活跃或排空中的会议（进行中的采集不受影响），并让客户端先发布新版。反代必须透传 `X-Client-Version` 与 426 状态，不要缓存 `/gui/*` 响应。
+
 ### 7.3 地址、日志与版本
 
 | 入口/服务 | 监听与访问 |
