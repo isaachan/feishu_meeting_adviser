@@ -20,10 +20,10 @@
 - [产品需求（REQUIREMENTS）](docs/REQUIREMENTS.md)：personas（小A/小B）、端到端 scenarios、范围与非目标。
 - [架构（ARCHITECTURE）](docs/ARCHITECTURE.md)：节点拓扑、模块职责、边界决策、数据流、关键状态机。
 - [部署（DEPLOYMENT）](docs/DEPLOYMENT.md)：当前 Prod（`10.112.238.232`）和官网（`10.114.64.190`）的服务、入口与部署步骤。
-- [日志平台（LOGGING）](docs/LOGGING.md)：JSON 日志字段契约、OpenObserve + Vector 离线安装手册、运维与查询、会话日志包。
-- [OpenObserve 使用手册](docs/OPENOBSERVE_GUIDE.md)：`/logs/` 页面怎么用——查询、时间范围、详情、分享导出、会参谋常用查询。
+- [日志平台（LOGGING）](docs/plans/LOGGING.md)：JSON 日志字段契约、OpenObserve + Vector 离线安装手册、运维与查询、会话日志包。
+- [OpenObserve 使用手册](docs/plans/OPENOBSERVE_GUIDE.md)：`/logs/` 页面怎么用——查询、时间范围、详情、分享导出、会参谋常用查询。
 - [实施计划（plan）](plan.md)：阶段任务拆解、依赖、里程碑（M1–M4）、验收口径与风险清单——团队工作依据。
-- [Prompt Studio 使用手册](docs/PROMPT_STUDIO_MANUAL.md)：提示词/模型本地重放、Web UI、内网访问、飞书文档抓取与排障。
+- [Prompt Studio 使用手册](docs/plans/PROMPT_STUDIO_MANUAL.md)：提示词/模型本地重放、Web UI、内网访问、飞书文档抓取与排障。
 - [会参谋官网](official-site/README.md)：独立静态站点的预览与发布说明。
 
 ## 模块规划（目标形态）

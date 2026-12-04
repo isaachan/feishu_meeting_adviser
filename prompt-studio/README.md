@@ -2,7 +2,7 @@
 
 本地提示词测试平台：把 admin-site 导出的会议文字记录（TXT）重新灌进真实的 advisor + llm-gateway，观察会参谋的 decision/reply。
 
-设计与任务拆分见 [docs/PROMPT_STUDIO.md](../docs/PROMPT_STUDIO.md)，完整操作见 [使用手册](../docs/PROMPT_STUDIO_MANUAL.md)。本模块不导入其他模块源码，只通过 HTTP/WS/子进程与 `auth`、`advisor`、`llm-gateway` 交接。
+设计与任务拆分见 [docs/plans/PROMPT_STUDIO.md](../docs/plans/PROMPT_STUDIO.md)，完整操作见 [使用手册](../docs/plans/PROMPT_STUDIO_MANUAL.md)。本模块不导入其他模块源码，只通过 HTTP/WS/子进程与 `auth`、`advisor`、`llm-gateway` 交接。
 
 ## 安装
 
@@ -39,9 +39,9 @@ NSDP_TOKEN=... JIRA_TOKEN=... .venv-local/bin/prompt-studio submit-tokens
 
 字幕按固定间隔逐行喂入（`--paced-seconds`，默认 0.5 秒/行），模型任务会和字幕到达重叠，接近真实会议；`--paced-seconds 0` 表示尽快、一次灌完。`--json` 只输出结果 JSON。默认 data-dir 为 `data/prompt-studio/`，prompt 目录为其中的 `prompts/`。
 
-默认模型 `nio/DeepSeek-V4.1-Flash` 不在 OpenCode 内置模型目录，且 gateway 使用隔离的 OpenCode 实例、不读取 `~/.config/opencode/opencode.jsonc`。因此每次 `serve`/`replay` 都要带 `--opencode-provider-config ./data/prompt-studio/provider.json`；遗漏时第一次决策会在 `verify_provider` 阶段报 `backend_unavailable`。provider.json 与 auth.json 的写法见 [使用手册 §3.3](../docs/PROMPT_STUDIO_MANUAL.md#33-编写-providerjson默认模型必需)。
+默认模型 `nio/DeepSeek-V4.1-Flash` 不在 OpenCode 内置模型目录，且 gateway 使用隔离的 OpenCode 实例、不读取 `~/.config/opencode/opencode.jsonc`。因此每次 `serve`/`replay` 都要带 `--opencode-provider-config ./data/prompt-studio/provider.json`；遗漏时第一次决策会在 `verify_provider` 阶段报 `backend_unavailable`。provider.json 与 auth.json 的写法见 [使用手册 §3.3](../docs/plans/PROMPT_STUDIO_MANUAL.md#33-编写-providerjson默认模型必需)。
 
-Jira 查询还需要 Jira Data Center 的 HTTPS 基地址：给 `serve`/`replay` 加 `--jira-url https://<jira-host>`，或设置 `JIRA_URL`。只提交 token 不够；缺失时通常表现为 `Jira query failed: unavailable`。说明见 [使用手册 §3.4](../docs/PROMPT_STUDIO_MANUAL.md#34-配置-jira-url真实-jira-查询必需)。
+Jira 查询还需要 Jira Data Center 的 HTTPS 基地址：给 `serve`/`replay` 加 `--jira-url https://<jira-host>`，或设置 `JIRA_URL`。只提交 token 不够；缺失时通常表现为 `Jira query failed: unavailable`。说明见 [使用手册 §3.4](../docs/plans/PROMPT_STUDIO_MANUAL.md#34-配置-jira-url真实-jira-查询必需)。
 
 advisor 建会话始终需要 NSDP/Jira 凭据。第 2 步会把凭据持久化到 data-dir，之后的 `replay`/`serve` 复用；也可以直接给 `serve`/`replay` 传 `--nsdp-token-file`/`--jira-token-file`。CLI 固定使用真实 `opencode` 后端；无模型的 fake backend 仅用于仓库自动化测试。
 
@@ -105,7 +105,7 @@ $EDITOR scripts/prompt-studio.env
 ./scripts/prompt-studio-down.sh
 ```
 
-`prompt-studio-up.sh` 会用 `PYTHON_BIN`（默认 `python3.15`）创建 `.venv-prompt-studio`、安装依赖、生成 `prompt-studio.service`、启动并做 `/api/health` 检查。环境变量至少需要 `OPENCODE_BIN`、`NOAM_BIN`、`JIRA_URL`，以及默认模型所需的 provider.json/auth.json。完整说明见 [使用手册 §11](../docs/PROMPT_STUDIO_MANUAL.md#11-ubuntu-systemd-服务)。
+`prompt-studio-up.sh` 会用 `PYTHON_BIN`（默认 `python3.15`）创建 `.venv-prompt-studio`、安装依赖、生成 `prompt-studio.service`、启动并做 `/api/health` 检查。环境变量至少需要 `OPENCODE_BIN`、`NOAM_BIN`、`JIRA_URL`，以及默认模型所需的 provider.json/auth.json。完整说明见 [使用手册 §11](../docs/plans/PROMPT_STUDIO_MANUAL.md#11-ubuntu-systemd-服务)。
 
 token 只从环境变量或 `--nsdp-token-file`/`--jira-token-file` 读取，不会写入日志或结果。advisor 的 ingest 端口当前绑 `0.0.0.0`，隔离 server 需配合防火墙/安全组限制来源。
 

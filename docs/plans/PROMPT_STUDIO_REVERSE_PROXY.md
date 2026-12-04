@@ -13,4 +13,4 @@ nginx 将 `/prompt-studio` 重定向到带尾斜杠的 `/prompt-studio/`。前�
 
 - 打开 `http://meetingadvisor.nioint.com/`，确认官网和静态资源正常。
 - 打开 `http://meetingadvisor.nioint.com/prompt-studio`，确认跳转后页面正常，且 `/prompt-studio/api/health` 和重放请求成功。
-- 独立走查管理域名的运维台、GUI 和 OAuth 入口，见[生产部署说明](DEPLOYMENT.md)。
+- 独立走查管理域名的运维台、GUI 和 OAuth 入口，见[生产部署说明](../DEPLOYMENT.md)。

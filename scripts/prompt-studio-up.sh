@@ -49,7 +49,7 @@ chmod 600 "$ENV_FILE"
 umask 077
 mkdir -p "$DATA_DIR/logs"
 [[ -f "$PROVIDER" && ! -L "$PROVIDER" ]] \
-  || { echo "Missing provider config: $PROVIDER (see docs/PROMPT_STUDIO_MANUAL.md 3.3)" >&2; exit 1; }
+  || { echo "Missing provider config: $PROVIDER (see docs/plans/PROMPT_STUDIO_MANUAL.md 3.3)" >&2; exit 1; }
 [[ -f "$AUTH" && -r "$AUTH" ]] \
   || { echo "OpenCode auth.json not found or unreadable: $AUTH" >&2; exit 1; }
 for file in "${PROMPT_STUDIO_NSDP_TOKEN_FILE:-}" "${PROMPT_STUDIO_JIRA_TOKEN_FILE:-}"; do

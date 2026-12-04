@@ -8,7 +8,7 @@
 # Usage: scripts/logs-rehearsal.sh [BIN_DIR] [IMAGE]
 #   BIN_DIR  directory with Linux `openobserve` and `vector` binaries built for the
 #            container architecture (default data/prod/dist). On Apple Silicon that
-#            is the linux-arm64 musl builds; see docs/LOGGING.md §4.2.
+#            is the linux-arm64 musl builds; see docs/plans/LOGGING.md §4.2.
 #   IMAGE    a local Ubuntu 22.04/24.04 image with curl (default eclipse-temurin:17-jre-jammy).
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"

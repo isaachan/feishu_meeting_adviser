@@ -1,10 +1,10 @@
 # Recorder 流式接入契约（recorder ↔ advisor ingest）
 
-状态：v1 于 2026-11-10 冻结（阶段 0.2）。**v1.1（2026-11-16，SM-01）**：新增错误码 `session_paused`（§3.4）、明确多段采集（§2.5）与 900 秒计时只认真实音频帧（§4.4）；`protocol=1` 不变，属兼容扩展。**v1.2（2026-11-29）**：支持即时会议绑定，`event` 可为 `adhoc/<vc_meeting_id>`（无日历事件），校验与普通绑定一致；`protocol=1` 不变。客户端为 `recorder`（WS 推流），服务端为 `advisor` 的 ingest 网关。变更需 bump `protocol` 版本并同步两侧实现与测试。上游设计：[ARCHITECTURE](ARCHITECTURE.md) D2/D3；语义来源：旧 [CONTRACT_RECORDER_INPUT](CONTRACT_RECORDER_INPUT.md)（幂等/确认）与旧 [CONTRACT_STT_STREAM](CONTRACT_STT_STREAM.md)（WS 形态/断连）；会话 phase 语义见 [STATE_MACHINES](STATE_MACHINES.md) v2。
+状态：v1 于 2026-11-10 冻结（阶段 0.2）。**v1.1（2026-11-16，SM-01）**：新增错误码 `session_paused`（§3.4）、明确多段采集（§2.5）与 900 秒计时只认真实音频帧（§4.4）；`protocol=1` 不变，属兼容扩展。**v1.2（2026-11-29）**：支持即时会议绑定，`event` 可为 `adhoc/<vc_meeting_id>`（无日历事件），校验与普通绑定一致；`protocol=1` 不变。客户端为 `recorder`（WS 推流），服务端为 `advisor` 的 ingest 网关。变更需 bump `protocol` 版本并同步两侧实现与测试。上游设计：[ARCHITECTURE](../ARCHITECTURE.md) D2/D3；语义来源：旧 [CONTRACT_RECORDER_INPUT](CONTRACT_RECORDER_INPUT.md)（幂等/确认）与旧 [CONTRACT_STT_STREAM](CONTRACT_STT_STREAM.md)（WS 形态/断连）；会话 phase 语义见 [STATE_MACHINES](../STATE_MACHINES.md) v2。
 
 ## 1. 传输与基线
 
-- WebSocket（RFC 6455），端点 `ws://<host>:8400/ingest`。v1 受信网络明文 ws（公网/拆机前补 TLS，见 [DEPLOYMENT](DEPLOYMENT.md) §3）。
+- WebSocket（RFC 6455），端点 `ws://<host>:8400/ingest`。v1 受信网络明文 ws（公网/拆机前补 TLS，见 [DEPLOYMENT](../DEPLOYMENT.md) §3）。
 - **每条连接承载一个音频源**：loopback 一条、mic（开启时）一条，同会话两源两连接，序列空间与识别会话完全独立、互不影响（沿用旧 STT 契约语义）。
 - 文本帧为 UTF-8 JSON 对象，必含 `type`；二进制帧为带序号的音频（第 2.2 节）。
 - 音频：**int16 LE、单声道、16 kHz**；建议帧长 100 ms（1600 采样）；单帧上限 1 MiB。

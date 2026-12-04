@@ -5,7 +5,7 @@ Speaks ``POST /api/{org}/_search?use_cache=false`` (SQL + time range +
 which would otherwise replay a stale page for a session still being logged.
 The response's ``total`` is the page size, not the overall match count (verified
 against OpenObserve v1.2.0), so callers page until a short page comes back.
-The stream contract is documented in docs/LOGGING.md.
+The stream contract is documented in docs/plans/LOGGING.md.
 """
 import base64
 import json

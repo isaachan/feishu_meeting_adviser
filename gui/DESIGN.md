@@ -1,7 +1,7 @@
 # gui 客户端设计（v2 UI）
 
 状态：2026-11-12 立项；2026-11-19 单会话低存在感 UI 修订。§2、§5 的旧 API 设计决策保留为历史背景，界面与交互以 §6.4 和 [图 4](design/monitor-concept.png) 为准。
-上游：[ARCHITECTURE](../docs/ARCHITECTURE.md)、[DEPLOYMENT](../docs/DEPLOYMENT.md)、[CONTRACT_ADVISOR_API](../docs/CONTRACT_ADVISOR_API.md)、[CONTRACT_AUTH](../docs/CONTRACT_AUTH.md)、[CONTRACT_RECORDER_STREAM](../docs/CONTRACT_RECORDER_STREAM.md)。
+上游：[ARCHITECTURE](../docs/ARCHITECTURE.md)、[DEPLOYMENT](../docs/DEPLOYMENT.md)、[CONTRACT_ADVISOR_API](../docs/contracts/CONTRACT_ADVISOR_API.md)、[CONTRACT_AUTH](../docs/contracts/CONTRACT_AUTH.md)、[CONTRACT_RECORDER_STREAM](../docs/contracts/CONTRACT_RECORDER_STREAM.md)。
 
 ## 1. 定位与用户流程
 

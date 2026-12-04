@@ -1,6 +1,6 @@
 # 日志平台（OpenObserve + Vector）
 
-状态：**已实现（T20）并在本机 Linux 容器里完成端到端预演（§8），待生产验收**。本文是日志字段契约、离线安装手册与运维手册；部署总览见 [DEPLOYMENT](DEPLOYMENT.md) §8。
+状态：**已实现（T20）并在本机 Linux 容器里完成端到端预演（§8），待生产验收**。本文是日志字段契约、离线安装手册与运维手册；部署总览见 [DEPLOYMENT](../DEPLOYMENT.md) §8。
 
 ## 1. 目标与拓扑
 
@@ -23,7 +23,7 @@ admin ───┘                                              admin-site「下
 
 六个服务（advisor、bot、auth、stt-server、llm-gateway、admin-site）统一由共享内核 `meeting-shared` 提供 `jsonlog`，把 stdlib logging 渲染为**一行一个 JSON 对象**，追加到 `data/prod/logs/<svc>.log`（`prod-run.sh` 的重定向不变）。各服务在同一仓库、同一 commit 下与 `shared/` 一起安装，`integrations/test_log_platform.py` 守护“无本地拷贝、都依赖 meeting-shared”。
 
-GUI 客户端不在上述服务面内：它只在用户机器上写本地滚动日志（`gui.log`，保留 7 天），用于现场崩溃/故障诊断，不上报日志平台。详见 [gui/README](../gui/README.md#本地日志)。
+GUI 客户端不在上述服务面内：它只在用户机器上写本地滚动日志（`gui.log`，保留 7 天），用于现场崩溃/故障诊断，不上报日志平台。详见 [gui/README](../../gui/README.md#本地日志)。
 
 | 字段 | 说明 |
 |---|---|
@@ -104,7 +104,7 @@ scripts/logs-up.sh                         # 幂等：装 unit/logrotate、起�
 
 ### 4.4 发布应用（JSON 日志 + nginx `/logs/` + 运维台下载）
 
-按 [DEPLOYMENT](DEPLOYMENT.md) §7.2 常规流程：`scripts/prod-down.sh [--drain]` → 更新 commit → `scripts/prod-up.sh`。nginx 提供 `location /logs/`（WebSocket 透传），浏览器访问 `http://meetingadvisor-admin.nioint.com/logs/`，用 `OPENOBSERVE_ROOT_EMAIL/PASSWORD` 登录；运维台会话表提供「下载日志」按钮。
+按 [DEPLOYMENT](../DEPLOYMENT.md) §7.2 常规流程：`scripts/prod-down.sh [--drain]` → 更新 commit → `scripts/prod-up.sh`。nginx 提供 `location /logs/`（WebSocket 透传），浏览器访问 `http://meetingadvisor-admin.nioint.com/logs/`，用 `OPENOBSERVE_ROOT_EMAIL/PASSWORD` 登录；运维台会话表提供「下载日志」按钮。
 
 ### 4.5 验收清单
 

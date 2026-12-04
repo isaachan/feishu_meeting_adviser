@@ -1,6 +1,6 @@
 # GUI 自动版本检查与升级：方案
 
-状态：2026-12-04 立项，方案已对齐，**未实施**。对应待办 [TODO.md](../TODO.md) T25，任务拆解见 §5。上游设计：[gui/DESIGN.md](../gui/DESIGN.md) §7（运行与分发形态）、[CONTRACT_ADVISOR_API.md](CONTRACT_ADVISOR_API.md) §8（GUI 面）。
+状态：2026-12-04 立项，方案已对齐，**未实施**。对应待办 [TODO.md](../../TODO.md) T25，任务拆解见 §5。上游设计：[gui/DESIGN.md](../../gui/DESIGN.md) §7（运行与分发形态）、[CONTRACT_ADVISOR_API.md](../contracts/CONTRACT_ADVISOR_API.md) §8（GUI 面）。
 
 ## 1. 背景与现状
 

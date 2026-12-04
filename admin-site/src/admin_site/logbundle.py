@@ -1,6 +1,6 @@
 """Session log bundle: one zip with every service's logs for a meeting session.
 
-Assembled from the OpenObserve stream (docs/LOGGING.md): the events that belong
+Assembled from the OpenObserve stream (docs/plans/LOGGING.md): the events that belong
 to the session (``session_id`` field, or the id inside the message text) split
 per service, the session transcript and timings from the advisor admin face, and
 the warning/error lines of the same time window that belong to no session

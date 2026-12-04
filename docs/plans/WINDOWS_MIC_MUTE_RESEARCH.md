@@ -6,7 +6,7 @@
 
 Windows 会参谋客户端共享现有 Mac GUI 主体，使用 Windows 平台适配层采集飞书会议声音和本机 mic。mic 应随飞书会议中小 A 的静音状态联动：静音时停止采集小 A 的 mic 音频，开麦时恢复；Mac 的静音检测暂不实现。远端声音仅采集飞书相关进程的输出。
 
-本文的参考实现位于 [`studies/windows-gui/meeting-asr-subtitle/`](../studies/windows-gui/meeting-asr-subtitle/)（下称参考项目）。它是 Windows 本地字幕程序，不是本项目的 recorder；本次重点分析 mic 静音检测、门控及设备管理，而非移植本地 ASR。
+本文的参考实现位于 [`studies/windows-gui/meeting-asr-subtitle/`](../../studies/windows-gui/meeting-asr-subtitle)（下称参考项目）。它是 Windows 本地字幕程序，不是本项目的 recorder；本次重点分析 mic 静音检测、门控及设备管理，而非移植本地 ASR。
 
 ## 2. 参考项目的整体链路
 
@@ -101,7 +101,7 @@ Windows 会参谋客户端共享现有 Mac GUI 主体，使用 Windows 平台适
 
 ### 5.2 流协议与源生命周期
 
-- [`CONTRACT_RECORDER_STREAM.md`](CONTRACT_RECORDER_STREAM.md) 要求 loopback 与 mic 各自连接、序列独立；mic 需要明确启用。当前 GUI 根据服务端返回的 `recorder_command_args.mic` 是否创建 mic 源，因此后续要确保用户启用 mic 的入口与服务端参数相衔接。
+- [`CONTRACT_RECORDER_STREAM.md`](../contracts/CONTRACT_RECORDER_STREAM.md) 要求 loopback 与 mic 各自连接、序列独立；mic 需要明确启用。当前 GUI 根据服务端返回的 `recorder_command_args.mic` 是否创建 mic 源，因此后续要确保用户启用 mic 的入口与服务端参数相衔接。
 - 契约 §2.3 定义 `gap` 作为 MuteGate 切换的断句边界；§2.2 还要求静音发送零值帧以保持时间轴。如何在停止真实 mic 采集的同时满足时间轴、连接保活、缺口事件和重连语义，需要结合现有 uplink 实现设计并验证，不能简单照搬参考项目的 ASR 重置。
 - 设备切换应维持本地源的时间线和连接语义，不因重建设备而影响远端采集；要验证切换失败、无设备及恢复时的行为。
 

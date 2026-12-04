@@ -6,7 +6,7 @@
 （`llm-gateway/src/llm_gateway/service.py`）；advisor `--decision-output` 选择版本，
 outbox `payload.format` 标记 `reply`（`advisor/src/advisor/api.py`）；bot
 `--rich-text`/`BOT_RICH_TEXT` 开启卡片渲染，`bot/src/bot/render.py` 做方言清洗与
-纯文本回退。灰度顺序见 §9 与 [DEPLOYMENT](DEPLOYMENT.md) §5。
+纯文本回退。灰度顺序见 §9 与 [DEPLOYMENT](../DEPLOYMENT.md) §5。
 
 ## 1. 背景
 

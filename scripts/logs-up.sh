@@ -3,7 +3,7 @@
 # meeting-logs@openobserve|vector. Independent of prod-up.sh: application deploys
 # neither restart nor reconfigure it, so logs keep flowing during a deploy.
 # Nothing is downloaded here: the server has no GitHub access, so copy the two
-# binaries into data/prod/dist/ first (docs/LOGGING.md, 安装手册).
+# binaries into data/prod/dist/ first (docs/plans/LOGGING.md, 安装手册).
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 ENV_FILE="$ROOT/scripts/prod.env"
@@ -24,7 +24,7 @@ for binary in openobserve vector; do
     install -m 700 "$DIST/$binary" "$BIN/$binary.new"
     mv -f "$BIN/$binary.new" "$BIN/$binary"
   fi
-  [[ -x "$BIN/$binary" ]] || { echo "Missing $BIN/$binary: copy it to $DIST/ first (docs/LOGGING.md)" >&2; exit 1; }
+  [[ -x "$BIN/$binary" ]] || { echo "Missing $BIN/$binary: copy it to $DIST/ first (docs/plans/LOGGING.md)" >&2; exit 1; }
 done
 user="$(id -un)"
 group="$(id -gn)"

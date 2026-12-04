@@ -37,12 +37,12 @@
 
 ### 重构 / 测试 / 文档
 
-- docs：新增日志平台手册 `docs/LOGGING.md`（字段契约、离线安装、运维、会话日志包），更新 `DEPLOYMENT` §8、README、TODO 进度与任务拆分。
+- docs：新增日志平台手册 `docs/plans/LOGGING.md`（字段契约、离线安装、运维、会话日志包），更新 `DEPLOYMENT` §8、README、TODO 进度与任务拆分。
 
 ## 升级与迁移
 
 - 六服务日志输出改为 JSON 行（`jsonlog`）：若存在外部日志解析/采集依赖旧文本格式，需同步调整。
-- 新增日志平台（OpenObserve + Vector）与 nginx `/logs/` 路由：需按 `docs/LOGGING.md` 完成安装与配置。
+- 新增日志平台（OpenObserve + Vector）与 nginx `/logs/` 路由：需按 `docs/plans/LOGGING.md` 完成安装与配置。
 - admin-site 登录会话 TTL 默认改为 48h；如需保持原值用 `--session-ttl-s` 显式指定。
 - 无数据库 schema 变更（advisor 仍为 v14）。
 

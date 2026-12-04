@@ -48,4 +48,4 @@ python -m unittest discover -s tests -v
 python -m unittest discover -s integrations -v
 ```
 
-完整职责、状态、数据保留与验收说明见 [Bot 对话设计](../docs/BOT_DIALOGUE.md)。
+完整职责、状态、数据保留与验收说明见 [Bot 对话设计](../docs/plans/BOT_DIALOGUE.md)。

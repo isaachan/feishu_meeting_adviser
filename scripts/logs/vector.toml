@@ -17,7 +17,7 @@ include = ["@LOGS_DIR@/*.log"]
 max_line_bytes = 1048576
 host_key = ""
 
-# Service logs are JSON lines (docs/LOGGING.md); anything else (interpreter or
+# Service logs are JSON lines (docs/plans/LOGGING.md); anything else (interpreter or
 # native-library output) is shipped as-is with the service derived from the file.
 [transforms.parse]
 type = "remap"

@@ -1,7 +1,10 @@
 # Repository instructions
 
-## 开发流程
+## 会参谋标准流程
 
+- 所有做的事情，都要落到 `TODO.md` 里的一条 task；
+- 简单的 task：在 `TODO.md` 里简单写一条即可；
+- 复杂的 task：在 `TODO.md` 里写一条 reference（指向计划文档），具体实现细节放到 `docs/plans` 目录下的独立文件；若非常复杂，则放到 `docs/plans` 下的独立目录；
 - 当用户说“加个TODO”时，仅将指定的待办事项添加到 `TODO.md` 文件中，不得在当前轮次中实现该TODO;
 - 凡涉及代码变更，必须先划分任务；每完成一个任务，必须 commit 一次;
 - 每次修改且测试通过后，需检查是否有重构的必要；每次 commit 前必须运行所有测试（包括 integration）;

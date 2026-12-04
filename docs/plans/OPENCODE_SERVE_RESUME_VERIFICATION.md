@@ -1,6 +1,6 @@
 # OpenCode serve 跨进程 session 续接：技术验证报告
 
-状态：技术验证报告，2026-11-19，opencode 1.19.5（/opt/homebrew/bin/opencode）。一句话结论：**「进程冷、会话热」模型在 1.19.5 上成立**——serve 进程 kill -9 后，用同一 XDG 数据目录起新进程，可通过 HTTP API 找到旧 session、完整读回历史并继续对话，且历史上下文对后续轮次可见；同时存在可用的 prompt 中止端点（`POST /session/{id}/abort`），取消不必杀进程。本文验证 [T15 方案](LLM_GATEWAY_SESSION_REUSE.md)的前提，不改变任何现有代码。
+状态：技术验证报告，2026-11-19，opencode 1.19.5（/opt/homebrew/bin/opencode）。一句话结论：**「进程冷、会话热」模型在 1.19.5 上成立**——serve 进程 kill -9 后，用同一 XDG 数据目录起新进程，可通过 HTTP API 找到旧 session、完整读回历史并继续对话，且历史上下文对后续轮次可见；同时存在可用的 prompt 中止端点（`POST /session/{id}/abort`），取消不必杀进程。本文验证 [T15 方案](../LLM_GATEWAY_SESSION_REUSE.md)的前提，不改变任何现有代码。
 
 ## 1. 环境与方法
 

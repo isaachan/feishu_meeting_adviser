@@ -1,7 +1,7 @@
 # 生产 · 更换 LLM 模型（runbook，2026-11-23）
 
 状态：运维 runbook，随 `llm-gateway` ≥ 0.1.1 生效。适用于**决策链路**（advisor → llm-gateway → OpenCode 后端，`REMOTE_BACKEND=opencode`）；不含 TUI/本地交互式 opencode。更换频率低（月级），因此不做热切换：改配置 + 重启 `llm-gateway` 即可。
-上游：[DEPLOYMENT](DEPLOYMENT.md) §7、[ARCHITECTURE](ARCHITECTURE.md)、[LLM_GATEWAY_PERFORMANCE_MEASUREMENT](LLM_GATEWAY_PERFORMANCE_MEASUREMENT.md)。
+上游：[DEPLOYMENT](DEPLOYMENT.md) §7、[ARCHITECTURE](ARCHITECTURE.md)、[LLM_GATEWAY_PERFORMANCE_MEASUREMENT](plans/LLM_GATEWAY_PERFORMANCE_MEASUREMENT.md)。
 
 ## 1. 为什么不能只改 opencode 的配置文件
 

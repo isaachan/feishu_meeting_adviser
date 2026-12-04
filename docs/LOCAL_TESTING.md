@@ -43,7 +43,7 @@ scripts/local-down.sh        # 停止
 ```
 
 端口：auth 8381 · advisor API 8380 · ingest 8400 · stt 8392 · gateway 8377。
-日志：`data/local/logs/`（每行一个 JSON 对象，字段见 [LOGGING.md](LOGGING.md) §2；`tail -f … | jq -r '.message'` 阅读；本地不部署日志平台，「下载会话日志」返回 503 属预期）；重置全部本地数据：`rm -rf data/local`。
+日志：`data/local/logs/`（每行一个 JSON 对象，字段见 [LOGGING.md](plans/LOGGING.md) §2；`tail -f … | jq -r '.message'` 阅读；本地不部署日志平台，「下载会话日志」返回 503 属预期）；重置全部本地数据：`rm -rf data/local`。
 
 > **升级注意（2026-11-12，GUI/schema v3）**：advisor DB schema 升到 v3（新增 `gui_devices` 表），旧的 `data/local/advisor/` 会被 `advisor serve` 拒绝（"schema unsupported; reinitialize"）。本地重置：`rm -rf data/local/advisor`（丢历史会话，凭据不受影响——auth 数据独立）。
 

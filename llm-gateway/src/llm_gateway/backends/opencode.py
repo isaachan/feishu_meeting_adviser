@@ -2,7 +2,7 @@
 
 Port of the adviser-side execution invariants (deny-all config, private XDG
 stores, per-decision instance, guardian EOF kill) with gateway error codes.
-Stage timings follow docs/LLM_GATEWAY_PERFORMANCE_MEASUREMENT.md.
+Stage timings follow docs/plans/LLM_GATEWAY_PERFORMANCE_MEASUREMENT.md.
 """
 import fnmatch
 import json

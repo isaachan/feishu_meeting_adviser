@@ -75,7 +75,7 @@ bot 无业务持久状态（重启丢失的仅 IM 去重缓存，飞书事件重
 
 - 部署前置：飞书应用后台注册 OAuth 回调 URI（与 §2 精确一致，指向 auth 节点）、开通 IM 三权限与长连接事件（沿用旧 docs/APP_PERMISSIONS_EVENTS.md 清单）。
 - **状态机 v2 运行参数（2026-11-17，SM-13）**：advisor `serve` 新增可配置预算——`--observe-poll-s`（owner 在会轮询间隔，默认 15）、`--observe-timeout-s`（单次观测调用超时，默认 10）、`--max-observation-age-s`（快照时效，默认 60）、`--approval-ttl-s`（订阅审批等待，默认 1800）、`--drain-deadline-s`（排空总截止，默认 600）、`--reply-validity-s`（回答有效期，默认 3600）。除无音频 900 秒外均为工程默认值（STATE_MACHINES v2 §5），生产按真实耗时校准。用户 OAuth 请求 scope 新增用户版 `vc:meeting.meetingevent:read`（CONTRACT_AUTH v1.6）：存量凭据不受影响，缺该 scope 的用户由 advisor 经 outbox 一次性提醒重新授权（会话观测降级为 unknown，不伪造离会）。2026-11-27 起请求集合再增 `docx:document:readonly`（CONTRACT_AUTH v1.7，用于建会时读取会议描述中的飞书 docx 文档）：飞书应用后台需开通该权限并发布版本；2026-11-29 起再增 `wiki:node:read`（CONTRACT_AUTH v1.10，用于解析描述中的 `/wiki/` 链接并读取其 docx 正文），`wiki:wiki:readonly` 仍未申请。存量凭据缺 docx scope 时 advisor 降级为只带描述建会并一次性提示重新授权，不阻塞入会。
-- **富文本回答（2026-11-22，T17）**：advisor 默认 `--decision-output decision-v2`，bot 默认 `--rich-text` 开启（`BOT_RICH_TEXT=0` 或 `--no-rich-text` 关闭）；关闭时 Markdown 按纯文本显示。回滚：`advisor --decision-output decision-v1` 和/或 `bot --no-rich-text`；bot 渲染失败自动回退纯文本。方言与安全边界见 [FEISHU_RICH_TEXT_REPLY](FEISHU_RICH_TEXT_REPLY.md)。
+- **富文本回答（2026-11-22，T17）**：advisor 默认 `--decision-output decision-v2`，bot 默认 `--rich-text` 开启（`BOT_RICH_TEXT=0` 或 `--no-rich-text` 关闭）；关闭时 Markdown 按纯文本显示。回滚：`advisor --decision-output decision-v1` 和/或 `bot --no-rich-text`；bot 渲染失败自动回退纯文本。方言与安全边界见 [FEISHU_RICH_TEXT_REPLY](plans/FEISHU_RICH_TEXT_REPLY.md)。
 - **schema 升级**：advisor 数据库自动按 v4→…→v8 链式迁移（STATE_MACHINES v2 §6：实例键/claims/观测列/审批 deadline/回答有效期），升级前备份 adviser.sqlite3；回滚不可逆，靠备份恢复。admin-site 的「小C 名单」是 owner 权限面：现已要求飞书 OAuth 登录 + `ADMIN_USERS` 白名单；扩大暴露面前仍需评估会话与网络边界。
 - llm-gateway 节点前置：安装 noam CLI；使用 `--noam-bin` 指定路径、`--auth-url` 指定受信 auth 服务，正式 skill 根目录用 `--skills-dir` 指定。NSDP 查询按需执行，token 仅经查询子进程环境传递；缺少 noam 或 auth 不可达时工具返回失败。advisor 与 gateway 的身份扩展须同步部署。
 - Jira 查询：在 gateway 配置 `--jira-url https://<Jira Data Center 地址>` 或环境变量 `JIRA_URL`，确保服务器可访问该地址；地址必须为 HTTPS。组织者按通知通过 `/jira/submit` 提交个人 PAT，工具只对 noam 子进程注入 PAT 并启用 `JIRA_READ_ONLY=true`。未配置地址时 Jira 查询不可用。auth、advisor、gateway 须同步部署。
@@ -131,7 +131,7 @@ scripts/prod-down.sh --drain --timeout 600
 | admin-site | `127.0.0.1:8390`（nginx 反代）；浏览器 `http://meetingadvisor-admin.nioint.com/`，飞书 OAuth 登录 + `ADMIN_USERS` 白名单 |
 | auth、advisor API、STT、STT health、gateway | 分别为 localhost 的 `8381`、`8380`、`8392`、`8393`、`8377` |
 
-数据在 `data/prod/`，日志在 `data/prod/logs/`（自 T20 起为**每行一个 JSON 对象**，字段契约见 [LOGGING](LOGGING.md) §2），admin-site 从该目录读取六个服务日志并渲染为可读行。服务状态也可用 `systemctl status meeting-advisor@advisor` 查看；启动器故障可用 `journalctl -u meeting-advisor@advisor` 排查。日志文件由 logrotate 轮转（daily / 200MB / 保留 14 份 / copytruncate，随日志平台安装）；备份 advisor 数据库和 auth 凭据时先停服务，并保护备份文件。
+数据在 `data/prod/`，日志在 `data/prod/logs/`（自 T20 起为**每行一个 JSON 对象**，字段契约见 [LOGGING](plans/LOGGING.md) §2），admin-site 从该目录读取六个服务日志并渲染为可读行。服务状态也可用 `systemctl status meeting-advisor@advisor` 查看；启动器故障可用 `journalctl -u meeting-advisor@advisor` 排查。日志文件由 logrotate 轮转（daily / 200MB / 保留 14 份 / copytruncate，随日志平台安装）；备份 advisor 数据库和 auth 凭据时先停服务，并保护备份文件。
 
 各服务初始版本均为 `0.1.0`，版本唯一来源为对应组件的 `pyproject.toml`。修改组件时递增其版本，提交后重新部署；`prod-up.sh` 会打印每个服务的已安装版本，也可执行例如 `.venv-prod/advisor/bin/advisor --version`。`deployed-commit` 与版本一起用于定位部署代码。共享内核 `meeting-shared` 的版本在 `shared/pyproject.toml` 独立维护；它与服务同批安装，无需在服务里锁版本。
 
@@ -141,22 +141,22 @@ scripts/prod-down.sh --drain --timeout 600
 
 内网 DNS `meetingadvisor.nioint.com` 指向官网服务器 `10.114.64.190`。在该服务器通过 `scripts/prompt-studio-up.sh` 部署 Studio（已有 `scripts/prompt-studio.env` 时，确认 `PROMPT_STUDIO_HOST=127.0.0.1`），再执行 `scripts/official-site-up.sh`。官网脚本发布静态文件到 `/var/www/meetingadvisor` 并维护 `meetingadvisor-official` nginx 配置，不重启 Studio 或生产服务。若 Studio 改了端口，执行官网脚本时传入相同的 `PROMPT_STUDIO_PORT`。
 
-验收：打开 `http://meetingadvisor.nioint.com/` 检查页面和静态资源，打开 `http://meetingadvisor.nioint.com/prompt-studio/` 检查页面、`/prompt-studio/api/health` 和重放。详见 [Studio 反代说明](PROMPT_STUDIO_REVERSE_PROXY.md)。
+验收：打开 `http://meetingadvisor.nioint.com/` 检查页面和静态资源，打开 `http://meetingadvisor.nioint.com/prompt-studio/` 检查页面、`/prompt-studio/api/health` 和重放。详见 [Studio 反代说明](plans/PROMPT_STUDIO_REVERSE_PROXY.md)。
 
 
 ## Bot 对话改版部署补充（2026-11-30）
 
 部署前在 `scripts/prod.env` 设置独立的 `BOT_LLM_BASE_URL`、`BOT_LLM_MODEL`、`BOT_LLM_API_KEY`，供应商需支持 tools/tool_calls；不会复用 OPENCODE_AUTH。生产 Bot 数据路径为 `data/prod/bot/dialogue.sqlite3`，父目录 700、文件 600。备份 advisor 数据库和 Bot 数据库；advisor 启动自动迁移至 schema 14。迁移后不要直接启动只支持旧 schema 的 advisor，回滚需恢复匹配的备份。
 
-飞书自建应用另需在回调配置中开启卡片回传交互长连接，并发布应用版本；普通消息事件订阅保持长连接。部署后实际走查列表 item 入会、授权后继续、订阅审批、暂停／恢复、最终停止和 Markdown reply。完整新行为与数据边界见 [BOT_DIALOGUE.md](BOT_DIALOGUE.md)。代码落地不代表已经配置真实供应商或完成生产发布。
+飞书自建应用另需在回调配置中开启卡片回传交互长连接，并发布应用版本；普通消息事件订阅保持长连接。部署后实际走查列表 item 入会、授权后继续、订阅审批、暂停／恢复、最终停止和 Markdown reply。完整新行为与数据边界见 [BOT_DIALOGUE.md](plans/BOT_DIALOGUE.md)。代码落地不代表已经配置真实供应商或完成生产发布。
 
 ## 8. 日志平台（OpenObserve + Vector，2026-12-01）
 
-同机新增两个 systemd 单元 `meeting-logs@openobserve` / `meeting-logs@vector`，由 `scripts/logs-up.sh` / `logs-down.sh` 管理，**独立于 §7.2 的应用发布**（`prod-up.sh` / `prod-down.sh` 不碰它们，发布期间日志照常采集）。服务器不能访问 GitHub Release，二进制在笔记本下载后 scp 到 `data/prod/dist/`；完整步骤、字段契约、运维与排查见 [LOGGING.md](LOGGING.md)。
+同机新增两个 systemd 单元 `meeting-logs@openobserve` / `meeting-logs@vector`，由 `scripts/logs-up.sh` / `logs-down.sh` 管理，**独立于 §7.2 的应用发布**（`prod-up.sh` / `prod-down.sh` 不碰它们，发布期间日志照常采集）。服务器不能访问 GitHub Release，二进制在笔记本下载后 scp 到 `data/prod/dist/`；完整步骤、字段契约、运维与排查见 [LOGGING.md](plans/LOGGING.md)。
 
 - `prod.env` 新增 `OPENOBSERVE_ROOT_EMAIL` / `OPENOBSERVE_ROOT_PASSWORD`（首次启动创建 OpenObserve root 用户；admin-site 与 Vector 复用），可选 `OPENOBSERVE_RETENTION_DAYS`（默认 60）。
 - nginx 配置（由 `prod-up.sh` 生成）提供 `location /logs/`：浏览器访问 `http://meetingadvisor-admin.nioint.com/logs/`（OpenObserve 以 `ZO_BASE_URI=/logs` 运行，`/logs/healthz`、`/logs/api/...` 同在前缀下）。
 - 二进制务必选 musl 构建（OpenObserve 的 glibc 构建要求 glibc ≥ 2.39）；Mac 工作机的 `data/prod/dist/` 已放好 Vector 0.63.0 + OpenObserve v1.2.0 及 SHA256，`scripts/logs-rehearsal.sh` 可先在本机 Docker 里预演整条链路。
 - 首次上线顺序：① scp 二进制、补 `prod.env`、`scripts/logs-up.sh`（现有纯文本日志立即可检索，应用不用重启）；② 按 §7.2 发布应用（JSON 日志、`/logs/` 反代、运维台「下载日志」按钮）。
 - 运维台新增「下载日志」：按会话打包全部服务日志 + transcript/timings + 时间窗内 warning/error 上下文（`?window=1` 带全部上下文）。
-- `/logs/` 页面的使用方法见 [OpenObserve 使用手册](OPENOBSERVE_GUIDE.md)。
+- `/logs/` 页面的使用方法见 [OpenObserve 使用手册](plans/OPENOBSERVE_GUIDE.md)。

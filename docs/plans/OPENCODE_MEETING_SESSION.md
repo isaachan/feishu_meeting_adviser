@@ -1,6 +1,6 @@
 # 同一会议复用 OpenCode 会话：讨论记录
 
-状态：**方向已对齐，待技术验证与方案设计；尚未实现**。本文记录现状、目标和需要解决的问题，不是已冻结的跨模块契约。当前架构与接口以 [ARCHITECTURE.md](ARCHITECTURE.md) 和 [推理身份扩展](CONTRACT_INFERENCE_IDENTITY.md) 为准。
+状态：**方向已对齐，待技术验证与方案设计；尚未实现**。本文记录现状、目标和需要解决的问题，不是已冻结的跨模块契约。当前架构与接口以 [ARCHITECTURE.md](../ARCHITECTURE.md) 和 [推理身份扩展](../contracts/CONTRACT_INFERENCE_IDENTITY.md) 为准。
 
 ## 1. 背景与目标
 

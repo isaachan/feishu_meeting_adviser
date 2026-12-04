@@ -2,7 +2,7 @@
 
 Zero dependencies on purpose: every service imports this module from the
 ``meeting-shared`` kernel, installed from the same repository commit. The field
-contract and the platform wiring are documented in ``docs/LOGGING.md``.
+contract and the platform wiring are documented in ``docs/plans/LOGGING.md``.
 
 Usage::
 

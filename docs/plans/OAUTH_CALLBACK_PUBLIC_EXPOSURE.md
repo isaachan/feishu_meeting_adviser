@@ -1,8 +1,8 @@
 # OAuth 回调公网暴露 · 部署结构分析（2026-11-19）
 
-状态：历史提案（未实施）。现行内网 HTTP 回调配置见 [生产部署说明](DEPLOYMENT.md#71-前置条件和配置)。
+状态：历史提案（未实施）。现行内网 HTTP 回调配置见 [生产部署说明](../DEPLOYMENT.md#71-前置条件和配置)。
 背景（历史提案）：旧版 gui 的手机授权链路要求手机（可能在内网/VPN 之外）能回访 OAuth 回调，曾提案将 `http://meeting-advisor.nioint.com/oauth/callback` 公网化，域名换为 `meeting-advisor.nio.com`；**仅回调公网可达，其余入口维持内网**。现行 GUI 已改为浏览器链接登录（本机浏览器完成授权），本提案仅作历史记录。
-上游：[DEPLOYMENT](DEPLOYMENT.md) §2/§7、[CONTRACT_AUTH](CONTRACT_AUTH.md) §1、[gui/DESIGN](../gui/DESIGN.md) §4。
+上游：[DEPLOYMENT](../DEPLOYMENT.md) §2/§7、[CONTRACT_AUTH](../contracts/CONTRACT_AUTH.md) §1、[gui/DESIGN](../../gui/DESIGN.md) §4。
 
 ## 1. 现状梳理（2026-11-16 生产基线）
 

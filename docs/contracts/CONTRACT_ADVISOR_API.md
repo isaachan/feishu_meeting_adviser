@@ -2,17 +2,17 @@
 
 > **v2.13（2026-12-03）**：§3.1 `GET /sessions` 每项新增 `instance_key`（即会话的 `meeting_instance_key`，additive）：bot 用它与 `GET /meetings` 的场次 `instance_key` 精确匹配"已入会"场次，在会议列表对已入会场次展示「停止会参谋」按钮。忽略该字段的消费端不受影响。advisor/bot 同仓同步。
 >
-> **v2.12（2026-11-29）**：§2 支持**即时会议（无日历事件）**。日历解析返回 `meeting_not_found` 或 `outside_window` 时，advisor 用 owner 的 user token 调 VC `user_active_meeting` + 会议详情兜底；只有 VC 证明会议进行中且调用者**在会**并满足准入（VC 主持人，或 admin 名单 enabled 且当前在会的 supervisor）才建会。需要 `vc:meeting.meetingevent:read`，旧 token 缺 scope 返回 `authorization_required`（intent=`instant:<会议号>`）。即时会议绑定 `event_calendar_id=adhoc`、`event=<vc_meeting_id>`、`meeting_instance_key="{meeting_no}|adhoc/{vc_meeting_id}|{vc_start_unix}"`，材料为空；§2 响应新增 `meeting_kind: calendar|instant`；新增错误码 `not_in_meeting`。见 [REQUIREMENTS v0.6](REQUIREMENTS.md) / [STATE_MACHINES v2.2](STATE_MACHINES.md)。
+> **v2.12（2026-11-29）**：§2 支持**即时会议（无日历事件）**。日历解析返回 `meeting_not_found` 或 `outside_window` 时，advisor 用 owner 的 user token 调 VC `user_active_meeting` + 会议详情兜底；只有 VC 证明会议进行中且调用者**在会**并满足准入（VC 主持人，或 admin 名单 enabled 且当前在会的 supervisor）才建会。需要 `vc:meeting.meetingevent:read`，旧 token 缺 scope 返回 `authorization_required`（intent=`instant:<会议号>`）。即时会议绑定 `event_calendar_id=adhoc`、`event=<vc_meeting_id>`、`meeting_instance_key="{meeting_no}|adhoc/{vc_meeting_id}|{vc_start_unix}"`，材料为空；§2 响应新增 `meeting_kind: calendar|instant`；新增错误码 `not_in_meeting`。见 [REQUIREMENTS v0.6](../REQUIREMENTS.md) / [STATE_MACHINES v2.2](../STATE_MACHINES.md)。
 >
-> **v2.11（2026-11-25）**：§1.1/§2 实例唯一性改为**只约束未结束会话**——`ended` 后可在本场日历时间窗内重新 `POST /sessions`，新建独立 session（新 session_id/令牌/claim，不继承旧订阅与材料）。draining 期间返回新错误码 `instance_draining`（提示稍后重试）；`instance_ended` 不再由建会路径产生，仅保留码位兼容。schema v12 对应把实例键与 VC id 唯一索引改为非 ended 的 partial unique。见 [STATE_MACHINES v2.1 §1.4](STATE_MACHINES.md)。
+> **v2.11（2026-11-25）**：§1.1/§2 实例唯一性改为**只约束未结束会话**——`ended` 后可在本场日历时间窗内重新 `POST /sessions`，新建独立 session（新 session_id/令牌/claim，不继承旧订阅与材料）。draining 期间返回新错误码 `instance_draining`（提示稍后重试）；`instance_ended` 不再由建会路径产生，仅保留码位兼容。schema v12 对应把实例键与 VC id 唯一索引改为非 ended 的 partial unique。见 [STATE_MACHINES v2.1 §1.4](../STATE_MACHINES.md)。
 >
 > **v2.10（2026-11-25）**：移除 advisor 内遗留的 NSDP 取数路径——组织者面 NSDP token 硬门、建会预取、会话内 `nsdp_hold` 挂起/补取/周期 DM 全部删除；实际 NSDP 查询只在 gateway 受控工具按需执行。保留的是入会凭据检查（v1.6：飞书/NSDP/Jira 均已提交）与 gateway 工具报告 `nsdp_authorization_required`/`jira_authorization_required` 时经 outbox 给组织者的重新授权 DM。`nsdp_hold` 字段继续以 `false` 输出以兼容旧消费端，但不再被写入或参与调度。
 >
-> **v2.9（2026-11-22）**：§7.1 outbox `payload` 新增 `format: text|markdown`（additive）：模型回答 `reply` 为 `markdown`（`reply-md-v1`，见 [FEISHU_RICH_TEXT_REPLY](FEISHU_RICH_TEXT_REPLY.md)），审批/过期通知仍为 `text`。bot 按该字段决定是否渲染飞书富文本；忽略该字段的消费端按纯文本处理即可。advisor/bot 同仓同步。
+> **v2.9（2026-11-22）**：§7.1 outbox `payload` 新增 `format: text|markdown`（additive）：模型回答 `reply` 为 `markdown`（`reply-md-v1`，见 [FEISHU_RICH_TEXT_REPLY](../plans/FEISHU_RICH_TEXT_REPLY.md)），审批/过期通知仍为 `text`。bot 按该字段决定是否渲染飞书富文本；忽略该字段的消费端按纯文本处理即可。advisor/bot 同仓同步。
 >
 > **v2.8（2026-11-20）**：§1.1 `claim_conflict` 可附 `conflicting_title`；§4.1 新申请响应新增 `subscriber_display`（user_id → 姓名 → open_id）；§5–§7 审批同意、拒绝、过期及撤销通知以 `subscription_notice` 进入 IM outbox（additive，advisor/bot 同仓同步）。
 >
-> **v2.7（2026-11-19）**：§9.7 新增会话任务耗时导出 `GET /admin/sessions/{id}/timings`（每任务阶段 timings 明细，gateway 阶段 + advisor 衔接点，additive，仅 admin-site 使用；指标定义见 [LLM_GATEWAY_PERFORMANCE_MEASUREMENT](LLM_GATEWAY_PERFORMANCE_MEASUREMENT.md)）。同批非契约变更：gateway 任务响应新增 `finished_at`、`timings` 字段扩展（advisor 侧消费，不经本契约面）。
+> **v2.7（2026-11-19）**：§9.7 新增会话任务耗时导出 `GET /admin/sessions/{id}/timings`（每任务阶段 timings 明细，gateway 阶段 + advisor 衔接点，additive，仅 admin-site 使用；指标定义见 [LLM_GATEWAY_PERFORMANCE_MEASUREMENT](../plans/LLM_GATEWAY_PERFORMANCE_MEASUREMENT.md)）。同批非契约变更：gateway 任务响应新增 `finished_at`、`timings` 字段扩展（advisor 侧消费，不经本契约面）。
 >
 > **v2.6（2026-11-19）**：§2 小C 邀请名单语义扩展——邀请名单 = user 直接参与人 ∪ **受邀 chat（群组）参与人的群成员**。直接命中失败后，advisor 按场经专用接口 `GET /calendars/{id}/events/{event_id}/attendees/{attendee_id}/chat_members`（ attendee_id 为 attendees 接口返回的 `chat_*`）分页展开群成员匹配调用者身份；组织者路径与直接命中路径不发起该调用（沿用 v2.5 懒调用）。修复小C 是受邀群组成员却报 `not_invited`。失败语义：飞书侧确定性拒绝（调用者不在群内/参与人列表不可见）视为该群不构成邀请证明；传输/认证故障与分页截断 fail-closed 为 `auth_unavailable`。响应结构不变（additive）。调研：studies/calendar-group-attendee（live 验证待补）。
 >
@@ -22,13 +22,13 @@
 >
 > **v2.3（2026-11-18）**：§9.6 新增会话文字记录导出 `GET /admin/sessions/{id}/transcript`（human + LLM 回答合并时间线，additive，仅 admin-site 使用）。
 >
-> **v2.0（2026-11-16，SM-01）**：状态机 v2 落契约——会话 phase `recording→running` 更名并新增 `paused`（语义见 [STATE_MACHINES](STATE_MACHINES.md) v2）；会话按**会议实例唯一**（`meeting_instance_key`），新增单人单占位；订阅新增 `expired`/`subscriber_cancelled`/`owner_revoked`、`requested` 可撤回、`owner_revoked` 后可重申；新增 §9.3/§9.4 supervisor（小C）名单配置面；§1.1 新增错误码；§8.3 GUI 面新增 `paused` 展示。不兼容变更（phase 更名、订阅语义）， advisor/bot/admin-site/gui 同仓同步切换（§10）。
+> **v2.0（2026-11-16，SM-01）**：状态机 v2 落契约——会话 phase `recording→running` 更名并新增 `paused`（语义见 [STATE_MACHINES](../STATE_MACHINES.md) v2）；会话按**会议实例唯一**（`meeting_instance_key`），新增单人单占位；订阅新增 `expired`/`subscriber_cancelled`/`owner_revoked`、`requested` 可撤回、`owner_revoked` 后可重申；新增 §9.3/§9.4 supervisor（小C）名单配置面；§1.1 新增错误码；§8.3 GUI 面新增 `paused` 展示。不兼容变更（phase 更名、订阅语义）， advisor/bot/admin-site/gui 同仓同步切换（§10）。
 >
 > **v1.6（2026-11-14）**：`POST /sessions` 入会前检查组织者飞书 OAuth、NSDP token、Jira PAT；缺失时一次返回所有缺失项及链接，bot 转发组织者，完成后重发入会。仅入会设此门，NSDP/Jira 在会中查询失败不暂停其他判断；不在建会时预取数据。飞书 token 可复用 GUI 授权；NSDP/Jira 在入会时仅检查是否已提交，使用时才验证。凭据服务不可用则拒绝入会。以下早期版本中相反的入会规则以本条为准。
 >
 > **v1.5（2026-11-14）**：不在建会时预取 NSDP。gateway 的受控查询工具报告授权缺失或失效时，经 outbox 通知组织者；会议其余判断继续。`nsdp_hold` 为兼容保留字段，正常运行会清除旧 hold。
 
-状态：v1 于 2026-11-10 冻结（阶段 0.3）；**v1.1（2026-11-11）** 新增 NSDP 组织者凭据门（`authorization_required` 增加 `provider`/`submit_url` 变体与 `nsdp_unavailable`；组织者面全部指令前置该门；`GET /sessions/{id}/status` 响应新增 `nsdp_hold`）。**v1.2（2026-11-12）** 新增 §8 GUI 面（`/gui/login/start`·`/gui/login/poll`·`/gui/sessions`·`/gui/logout` + devices 表；经 HTTPS 反代对 laptop GUI 暴露，成为第三个对外入口，见 DEPLOYMENT §2）；**v1.2a（2026-11-13，T7）** NSDP 取数降级语义：`nsdp_unavailable` 不再拒绝入会（见 §1.1）。**v1.3（2026-11-13）** 新增 §9 运维面（admin-site：全量会话列表 + 手工停止）；**v1.4（2026-11-13）** §9.1 响应扩展身份目录与订阅列表（`owner_name`/`owner_email`/`subscriptions[]`，依赖 CONTRACT_AUTH v1.3）。服务端为 `advisor`（会话域 + 一次性操作），客户端为 `bot`（§1–§7）、`gui`（§8）与 `admin-site`（§9）。变更需 bump API 版本并同步两侧实现与测试。上游设计：[ARCHITECTURE](ARCHITECTURE.md) D4/D6、[gui/DESIGN](../gui/DESIGN.md)；outbox 语义沿用旧 advisor（channel=`local`/`im`、uuid 幂等、uncertain 人工裁决）。
+状态：v1 于 2026-11-10 冻结（阶段 0.3）；**v1.1（2026-11-11）** 新增 NSDP 组织者凭据门（`authorization_required` 增加 `provider`/`submit_url` 变体与 `nsdp_unavailable`；组织者面全部指令前置该门；`GET /sessions/{id}/status` 响应新增 `nsdp_hold`）。**v1.2（2026-11-12）** 新增 §8 GUI 面（`/gui/login/start`·`/gui/login/poll`·`/gui/sessions`·`/gui/logout` + devices 表；经 HTTPS 反代对 laptop GUI 暴露，成为第三个对外入口，见 DEPLOYMENT §2）；**v1.2a（2026-11-13，T7）** NSDP 取数降级语义：`nsdp_unavailable` 不再拒绝入会（见 §1.1）。**v1.3（2026-11-13）** 新增 §9 运维面（admin-site：全量会话列表 + 手工停止）；**v1.4（2026-11-13）** §9.1 响应扩展身份目录与订阅列表（`owner_name`/`owner_email`/`subscriptions[]`，依赖 CONTRACT_AUTH v1.3）。服务端为 `advisor`（会话域 + 一次性操作），客户端为 `bot`（§1–§7）、`gui`（§8）与 `admin-site`（§9）。变更需 bump API 版本并同步两侧实现与测试。上游设计：[ARCHITECTURE](../ARCHITECTURE.md) D4/D6、[gui/DESIGN](../../gui/DESIGN.md)；outbox 语义沿用旧 advisor（channel=`local`/`im`、uuid 幂等、uncertain 人工裁决）。
 
 ## 1. 传输与通用约定
 
@@ -267,7 +267,7 @@ v1 中「revoked 终态再申请 → 409」作废（已定 2026-11-16）；旧 `
 - 只返回 `channel=im` 且 `state=pending` 的行（`local` 行是决策事实来源，不经传输）；按 created_at 升序、limit 上限 50。
 - 行种类包括模型回答 `reply` 与审批结果/过期提醒 `subscription_notice`；后者不包含字幕或录音。
 - `title` / `meeting_no`（v2.10，2026-11-25）：行内携带会议标题与 9 位会议号（即用户入会/订阅时输入的编号），供 bot 投递时让接收者辨识会议归属；`meeting_no` 恒非空，`title` 可能为空串。
-- `payload.format` 为 `text | markdown`（v2.9，2026-11-22）：`kind=reply` 恒为 `markdown`，内容遵循 `reply-md-v1`（见 [FEISHU_RICH_TEXT_REPLY.md](FEISHU_RICH_TEXT_REPLY.md)）；其余行恒为 `text`。消费端可忽略该字段按纯文本处理。
+- `payload.format` 为 `text | markdown`（v2.9，2026-11-22）：`kind=reply` 恒为 `markdown`，内容遵循 `reply-md-v1`（见 [FEISHU_RICH_TEXT_REPLY.md](../plans/FEISHU_RICH_TEXT_REPLY.md)）；其余行恒为 `text`。消费端可忽略该字段按纯文本处理。
 - `owner_open_id` 可选：缺省返回全部 owner 的待发行（bot 单实例拉全量）。
 
 ### 7.2 `POST /outbox/{uuid}/result`
@@ -281,7 +281,7 @@ v1 中「revoked 终态再申请 → 409」作废（已定 2026-11-16）；旧 `
 
 ## 8. GUI 面（v1.2，gui ↔ advisor）
 
-服务 GUI 客户端（`gui`）的登录与会话发现。与 §1–§7 的差异：**经 TLS 反代对外暴露**（`https://<域名>/gui/*` → `127.0.0.1:8380`，受信网络内 GUI 可达），鉴权用 **device_token**（设备凭据，非用户 OAuth 凭据；身份与登录时序见 CONTRACT_AUTH v1.2 与 [gui/DESIGN](../gui/DESIGN.md) §4）。错误体沿用通用格式；本节专属错误码不进 §1.1 总表。
+服务 GUI 客户端（`gui`）的登录与会话发现。与 §1–§7 的差异：**经 TLS 反代对外暴露**（`https://<域名>/gui/*` → `127.0.0.1:8380`，受信网络内 GUI 可达），鉴权用 **device_token**（设备凭据，非用户 OAuth 凭据；身份与登录时序见 CONTRACT_AUTH v1.2 与 [gui/DESIGN](../../gui/DESIGN.md) §4）。错误体沿用通用格式；本节专属错误码不进 §1.1 总表。
 
 ### 8.1 `POST /gui/login/start` —— 生成登录链接
 
@@ -452,7 +452,7 @@ v1 中「revoked 终态再申请 → 409」作废（已定 2026-11-16）；旧 `
 ```
 
 - `jobs` 为该会话全部模型任务行，按 `created_ns` 升序；未到终态或后端无观测（如规则后端）的任务 `timings` 为 `null`。
-- `timings` = gateway 阶段数字（`execution_ms`、顺序段、`tool_calls`、资源采样、`failed_stage`/`attempts` 等见 [LLM_GATEWAY_PERFORMANCE_MEASUREMENT](LLM_GATEWAY_PERFORMANCE_MEASUREMENT.md) §3）+ advisor 衔接点（`end_to_end_ms`、`advisor_submit_ms`、`finish_gap_ms`）+ `request_id`（对账 gateway 结构化日志）。字段可缺省，零值不表示"未测到"。
+- `timings` = gateway 阶段数字（`execution_ms`、顺序段、`tool_calls`、资源采样、`failed_stage`/`attempts` 等见 [LLM_GATEWAY_PERFORMANCE_MEASUREMENT](../plans/LLM_GATEWAY_PERFORMANCE_MEASUREMENT.md) §3）+ advisor 衔接点（`end_to_end_ms`、`advisor_submit_ms`、`finish_gap_ms`）+ `request_id`（对账 gateway 结构化日志）。字段可缺省，零值不表示"未测到"。
 - 只读运维面：无 NSDP 门、无 owner 校验、无需幂等键；不存在的 session → 404 `not_found`。进行中会话可重复拉取（任务行随执行更新）。
 - 隐私边界：仅低基数阶段数字、工具名、状态与终态；不含字幕、prompt、skill 正文、reply 正文或任何凭据。与 §9 同端口、同无认证、同 localhost/受信网络边界；仅 admin-site 使用（导出 JSON 文件）。
 
@@ -481,4 +481,4 @@ Bot 独立直连模型，不走 inference gateway。以下内部 API 与既有�
 
 通知独立于原回答 outbox：`pending → sending → sent/uncertain`；明确拒收可从 sending 回 pending，至少 5 秒后重试。sending 超过 120 秒未落定则变 uncertain，不盲目重发。claim 采用条件更新，未成功 claim 的发送者不能投递。`sent` 后的来源卡片更新属于尽力展示，不影响通知事实。
 
-schema 14 迁移说明和 Bot 私有 context／卡片数据保留规则见 [BOT_DIALOGUE.md](BOT_DIALOGUE.md)。
+schema 14 迁移说明和 Bot 私有 context／卡片数据保留规则见 [BOT_DIALOGUE.md](../plans/BOT_DIALOGUE.md)。
