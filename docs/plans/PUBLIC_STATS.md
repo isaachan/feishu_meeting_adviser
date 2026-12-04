@@ -18,11 +18,11 @@
 
 ## 口径
 
-- 会议场次：`phase='ended'`、`ended_ns IS NOT NULL`、`last_audio_at > started_at`，按 `meeting_instance_key` 去重。同场重开的多个会话只算一场；没有实际音频的会话不算。
+- 会议场次：`phase='ended'`、`ended_ns IS NOT NULL`，并有实际音频证据：`last_audio_at > started_at`，或历史迁移前无可信音频时钟时 `sources.acked_sequence > 0`。按 `meeting_instance_key` 去重；同场重开的多个会话只算一场；连接过但未确认音频的静默会话不算。
 - 累计辅助时长：每个合格会话 `ended_ns/1e9 - started_at` 之和，单场上限 12 小时，最后向下取整为分钟。
 - 提出建议：合格会话中 `outbox.kind='reply' AND outbox.channel='local'` 的 `COUNT(DISTINCT answer_uuid)`；按建议生成计数，不按收件人 IM 投递计数。
 - 排除已启用 `supervisor_grants` 的账号。用 `NOT EXISTS`，避免 `open_id` 可空时 `NOT IN` 的语义问题。
-- 历史数据迁移把旧会话的 `last_audio_at` 回填为 `started_at`，因此没有记录到会后音频的旧会话不会被计入。
+- 历史数据迁移把旧会话的 `last_audio_at` 回填为 `started_at`，所以旧会话改看 `sources.acked_sequence > 0`：有音频 ACK 的历史会议仍计入；从未连接采集源或从未确认音频的旧会话不计入。
 
 ## 部署与验收
 

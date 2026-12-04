@@ -509,7 +509,7 @@ schema 14 迁移说明和 Bot 私有 context／卡片数据保留规则见 [BOT_
 {"schema":1,"generated_at":"2026-12-04T10:00:00Z","meetings":128,"minutes":6420,"suggestions":386}
 ```
 
-- `meetings`：已结束且有实际音频的会话按 `meeting_instance_key` 去重；同场重开只算一场。
+- `meetings`：已结束且有实际音频证据（`last_audio_at > started_at`，或历史会话 `sources.acked_sequence > 0`）的会话按 `meeting_instance_key` 去重；同场重开只算一场。
 - `minutes`：合格会话时长之和，单场上限 12 小时，向下取整为分钟。
 - `suggestions`：合格会话中 `kind='reply' AND channel='local'` 的 `COUNT(DISTINCT answer_uuid)`。
 - 排除已启用的 supervisor 账号；不返回 owner、会议号、标题、建议正文或凭据。

@@ -1,5 +1,7 @@
 # 待办
 
+- [x] **T30 · 发布 gui 0.1.7 并强制 0.1.7**（2026-12-04 完成）：修复 0.1.6 更新检查 SSL 失败后，`gui/pyproject.toml` 的 `project.version` 与 `[tool.gui.release] min_supported` 同时升到 0.1.7；旧客户端收到 426 后经「打开下载页」手动安装一次，新客户端恢复正常自更新。advisor 代码不变，但需部署/重启以读取新的 `min_supported`。
+
 - [x] **T29 · 修复打包客户端更新检查的 SSL 证书校验失败**（2026-12-04 完成）：0.1.6 打包形态拉取 GitHub `latest.json` 报 `CERTIFICATE_VERIFY_FAILED: unable to get local issuer certificate`，原因是 PyInstaller 目标机没有 Python CA bundle。`gui/src/gui/api.py` 改为用 `truststore` 走系统信任库（macOS Keychain / Windows 证书库，覆盖企业代理根证书），`certifi` 兜底；两个平台构建显式收集 `certifi` 数据。测试：`test_api` 新增 SSL 上下文校验，gui 145 个测试与 integrations 全绿。
 
 - [x] **T28 · 强制升级手动兜底始终可打开下载页**（2026-12-04 完成）：强制对话框在未拿到 manifest `notes_url`（如开发形态或 GitHub 不可达）时回退到 GitHub Releases 页，避免「打开下载页」被禁用、只剩「退出」。仅改 `gui/src/gui/app.py` 的兜底 URL 与测试，不改变 426 硬门与对话框不可关闭语义。
@@ -13,6 +15,7 @@
 - [ ] **T22 · 官网接入桌面客户端下载**：为 macOS ZIP、Windows x64 EXE 接入正式发布产物，展示版本和平台要求，验证平台链接可用；目前官网仅展示平台及安装说明。
 - [ ] **T23 · 官网接入客户端累计下载次数**：确定下载计数来源和统计口径（如重试、自动化流量及跨平台汇总），上线公开汇总值；目前显示「—」。
 - [x] **T24 · 官网接入会参谋累计运行数据**（2026-12-04 实现，待生产部署验收）：[公开统计方案](docs/plans/PUBLIC_STATS.md)。Prod advisor 新增只读 `/public-stats`（仅官网 IP allowlist），官网服务器每 30 分钟拉取并展示参与会议、累计辅助时长、提出建议三项聚合值；页面在无数据时保留「—」。
+- [x] **T24.1 · 修复官网累计统计历史会话为 0**（2026-12-04）：历史迁移把 `last_audio_at` 回填为 `started_at`，导致只按 `last_audio_at > started_at` 过滤时历史会议全被排除。改为同时接受 `sources.acked_sequence > 0` 作为历史音频证据；连接过但未确认音频的静默会话仍排除。新增回归用例。
 
 - [x] **T20 · 日志平台（OpenObserve + Vector）（2026-12-01 立项并实现；已在本机 Linux 容器用真实 Vector 0.63 / OpenObserve v1.2 预演通过（`scripts/logs-rehearsal.sh`，修正了 5 个只会在 prod 暴露的问题）；手册见 [LOGGING.md](docs/plans/LOGGING.md)；待生产验收：离线安装 + §4.5 走查）**：同机新增两个单二进制 systemd 单元 `meeting-logs@openobserve|vector`（脚本 `scripts/logs-up.sh` / `logs-down.sh` / `logs-run.sh`，独立于 `prod-up/down` 的应用发布周期）：Vector 采集 `data/prod/logs/*.log`，OpenObserve 单机本地盘、保留 **60 天**、经 nginx `/logs/`（`ZO_BASE_URI`）访问；logrotate（daily / 14 天 / copytruncate）。六个服务日志改为 **JSON 行**（字段 `@timestamp level service logger message session_id … exception version commit`），用 contextvar 在线程/任务入口注入 `session_id`，约 120 处现有日志语句不改。运维台新增「**下载会话日志**」：按 `session_id`（兜底 `str_match(message)`）拉取该会话在全部服务的日志 + transcript/timings + **时间窗内 warning/error 级别的其他日志**（`?window=1` 附带时间窗全部日志）打成 zip。已确认：服务器资源够用；子路径访问若有问题退路为独立 server 块或 SSH 转发；**服务器不能访问 GitHub Release**——二进制在笔记本下载后 scp 到 `data/prod/dist/`，下载/安装流程写入手册 `docs/plans/LOGGING.md`。子任务已全部落地（commit 8ba6363 / 3ad1d54 / 7d6121b / 2e6c839）：T1 六模块 `jsonlog.py` + parity 测试；T2 会话关联注入点（supervisor/ingest/model_backend/gateway/bot 线程入口绑定，message 文本 `s-<32hex>` 兜底）；T3 `scripts/logs-up.sh`/`logs-down.sh`/`logs-run.sh`、`meeting-logs@` 单元、`scripts/logs/vector.toml`、logrotate、nginx `/logs/`；T4 admin-site `openobserve.py`+`logbundle.py`+`/api/sessions/<id>/logs.zip`+按钮+日志页 JSON 渲染（新增 admin-site 节点页签）；T5 文档。模块版本：advisor 0.1.5、bot 0.1.3、auth 0.1.4、stt-server 0.1.1、llm-gateway 0.1.3、admin-site 0.1.3。可选项见 T21。
 

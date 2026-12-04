@@ -769,6 +769,7 @@ class PublicStatsTests(ApiBase):
         reopened = self.create()  # same meeting instance, new session
         self.finish(reopened, duration=900)
         silent = self.create(meeting_no='222222222', event_id='evt_silent')
+        self.store.ensure_source(silent, 'loopback', now=self.START)
         self.finish(silent, duration=600, audio=False)
         self.store.put_supervisor_grant('ou_C', open_id='ou_C', enabled=True,
                                         now=self.START)
@@ -790,6 +791,21 @@ class PublicStatsTests(ApiBase):
         self.assertEqual(body['meetings'], 1)
         self.assertEqual(body['minutes'], 75)  # (3600 + 900) / 60
         self.assertEqual(body['suggestions'], 3)
+
+    def test_historical_audio_is_counted_from_source_ack(self):
+        session = self.create(meeting_no='555555555', event_id='evt_legacy')
+        self.store.ensure_source(session, 'loopback', now=self.START)
+        self.store.source_ack(session, 'loopback', 7, now=self.START + 1,
+                              audio=False)
+        with self.store.unit_of_work() as tx:
+            tx.connection.execute(
+                'UPDATE sessions SET last_audio_at=started_at WHERE session_id=?',
+                (session,))
+        self.finish(session, duration=600, audio=False)
+
+        _, body = self.get('/public-stats')
+        self.assertEqual(body['meetings'], 1)
+        self.assertEqual(body['minutes'], 10)
 
     def test_duration_caps_at_twelve_hours_and_null_supervisor_open_id_is_ignored(self):
         session = self.create(meeting_no='444444444', event_id='evt_long')

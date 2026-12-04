@@ -524,6 +524,11 @@ class SessionStore:
         session ended with accepted audio. Duration is the sum of each ended
         session, capped at 12 hours; suggestions count produced replies, not
         per-recipient IM deliveries.
+
+        Accepted audio is proven by a post-start ``last_audio_at`` or, for
+        sessions migrated before that clock existed, by a source ACK with a
+        positive sequence. The source check keeps historical meetings counted
+        without treating a connected-but-silent recorder as audio.
         """
         try:
             row = self._db.execute(
@@ -532,7 +537,10 @@ class SessionStore:
                               s.started_at, s.ended_ns
                        FROM sessions AS s
                        WHERE s.phase='ended' AND s.ended_ns IS NOT NULL
-                         AND s.last_audio_at > s.started_at
+                         AND (s.last_audio_at > s.started_at OR EXISTS (
+                             SELECT 1 FROM sources AS src
+                             WHERE src.session_id=s.session_id
+                               AND src.acked_sequence > 0))
                          AND NOT EXISTS (
                              SELECT 1 FROM supervisor_grants AS g
                              WHERE g.enabled=1 AND g.open_id=s.owner_open_id)
