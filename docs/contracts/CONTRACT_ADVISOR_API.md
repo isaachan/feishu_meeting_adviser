@@ -337,7 +337,21 @@ v1 中「revoked 终态再申请 → 409」作废（已定 2026-11-16）；旧 `
 
 → 200 `{"ok": true}`：删除 devices 表对应行，幂等（不存在的 token 同样 200）。
 
-### 8.5 风险与边界（固化）
+### 8.5 客户端版本门（v2.15，advisor ↔ gui）
+
+所有 `/gui/*` 请求带 `X-Client-Version: X.Y.Z`（缺省或无法解析按 `0.0.0`）。advisor 以 `advisor serve --gui-policy <pyproject>` 读取 `[tool.gui.release] min_supported`；未配置或该段缺失则不校验（本地与 `integrations/` 测试床默认不加门）。显式传入路径但文件不存在、或 `min_supported` 非法时，advisor 启动即失败。
+
+低于 `min_supported` 的请求在进入业务逻辑前被拒绝：
+
+```json
+{"ok": false, "error": "upgrade_required", "message": "…", "min_supported": "0.1.6"}
+```
+
+- HTTP 状态 `426 Upgrade Required`，响应体至少含 `error` 与 `min_supported`；适用于 `/gui/login/start`、`/gui/login/poll`、`/gui/sessions`、`/gui/logout`。
+- ingest（CONTRACT_RECORDER_STREAM）不设版本门，`device_token` 不因版本门吊销；进行中的采集不中断。
+- 版本门自行回复并记录，不走通用 `ApiError` 路径。每个进程内按 `client_version` 去重：首次拒绝记一条 WARNING（路径、`client_version`、`min_supported`），之后降为 DEBUG，避免低版本客户端持续轮询刷屏。
+
+### 8.6 风险与边界（固化）
 
 | 项 | 评估 | 处置 |
 |---|---|---|
@@ -459,7 +473,7 @@ v1 中「revoked 终态再申请 → 409」作废（已定 2026-11-16）；旧 `
 
 ## 10. 版本
 
-API v1（响应体保留 `"api": 1` 字段位，首版不强制）；v1.1 NSDP 门；v1.2 GUI 面（§8）；v1.3 运维面（§9）；v1.4 §9.1 身份目录与订阅列表（依赖 CONTRACT_AUTH v1.3）；**v2.0（2026-11-16）状态机 v2**：phase 更名/新增 `paused`、实例唯一建会、单人单占位、订阅新状态与重申/撤回、§9.3/§9.4 supervisor 名单面、GUI §8.3 paused 展示；v2.1（2026-11-17）§9.4 bare login 优先按飞书 `user_id`（CONTRACT_AUTH v1.7）解析，email 兜底保留；**v2.2（2026-11-17）§9.5 运行时配置面：`idle_timeout_s` 运维可配（仅新会话生效）**（additive）；**v2.3（2026-11-18）§9.6 会话文字记录导出面：`GET /admin/sessions/{id}/transcript`（human STT final + LLM 回答，additive）**；**v2.4（2026-11-18）§2/§3.0 循环日程 occurrence 解析：RRULE 本地展开、同系列归并、实例 id `<uid>_<start>` 绑定（additive，响应结构不变）**；**v2.5（2026-11-18）§2 小C 邀请名单按场经 attendees 接口拉取（additive）**；**v2.6（2026-11-19）§2 邀请名单扩展为直接参与人 ∪ 受邀群组成员（chat_members 按场展开，additive）**；**v2.7（2026-11-19）§9.7 会话任务耗时导出面：`GET /admin/sessions/{id}/timings`（gateway 阶段 + advisor 衔接点，additive）**；**v2.8–v2.11（2026-11-20 ~ 2026-11-25）订阅展示/通知补充、NSDP 取数路径移除、实例唯一性改为仅约束未结束会话**；**v2.12（2026-11-29）§2 即时会议（无日历事件）兜底、`meeting_kind`、`not_in_meeting`（additive）**；**v2.14（2026-12-04）§12 官网公开统计 `GET /public-stats`（additive）**。不兼容变更递增版本号并同步 bot/advisor/gui/admin-site 侧实现、测试与 `integrations/` 用例；v2.0 为同仓整体切换（单机 `local-up` 一次拉起全部节点），无 v1/v2 双轨窗口。
+API v1（响应体保留 `"api": 1` 字段位，首版不强制）；v1.1 NSDP 门；v1.2 GUI 面（§8）；v1.3 运维面（§9）；v1.4 §9.1 身份目录与订阅列表（依赖 CONTRACT_AUTH v1.3）；**v2.0（2026-11-16）状态机 v2**：phase 更名/新增 `paused`、实例唯一建会、单人单占位、订阅新状态与重申/撤回、§9.3/§9.4 supervisor 名单面、GUI §8.3 paused 展示；v2.1（2026-11-17）§9.4 bare login 优先按飞书 `user_id`（CONTRACT_AUTH v1.7）解析，email 兜底保留；**v2.2（2026-11-17）§9.5 运行时配置面：`idle_timeout_s` 运维可配（仅新会话生效）**（additive）；**v2.3（2026-11-18）§9.6 会话文字记录导出面：`GET /admin/sessions/{id}/transcript`（human STT final + LLM 回答，additive）**；**v2.4（2026-11-18）§2/§3.0 循环日程 occurrence 解析：RRULE 本地展开、同系列归并、实例 id `<uid>_<start>` 绑定（additive，响应结构不变）**；**v2.5（2026-11-18）§2 小C 邀请名单按场经 attendees 接口拉取（additive）**；**v2.6（2026-11-19）§2 邀请名单扩展为直接参与人 ∪ 受邀群组成员（chat_members 按场展开，additive）**；**v2.7（2026-11-19）§9.7 会话任务耗时导出面：`GET /admin/sessions/{id}/timings`（gateway 阶段 + advisor 衔接点，additive）**；**v2.8–v2.11（2026-11-20 ~ 2026-11-25）订阅展示/通知补充、NSDP 取数路径移除、实例唯一性改为仅约束未结束会话**；**v2.12（2026-11-29）§2 即时会议（无日历事件）兜底、`meeting_kind`、`not_in_meeting`（additive）**；**v2.14（2026-12-04）§12 官网公开统计 `GET /public-stats`（additive）**；**v2.15（2026-12-04）§8.5 客户端版本门：`X-Client-Version` + `min_supported` → 426 `upgrade_required`（additive）**。不兼容变更递增版本号并同步 bot/advisor/gui/admin-site 侧实现、测试与 `integrations/` 用例；v2.0 为同仓整体切换（单机 `local-up` 一次拉起全部节点），无 v1/v2 双轨窗口。
 
 
 ## 11. Bot 对话控制面（v2.13，2026-11-30）
