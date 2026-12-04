@@ -341,10 +341,12 @@ v1 中「revoked 终态再申请 → 409」作废（已定 2026-11-16）；旧 `
 
 所有 `/gui/*` 请求带 `X-Client-Version: X.Y.Z`（缺省或无法解析按 `0.0.0`）。advisor 以 `advisor serve --gui-policy <pyproject>` 读取 `[tool.gui.release] min_supported`；未配置或该段缺失则不校验（本地与 `integrations/` 测试床默认不加门）。显式传入路径但文件不存在、或 `min_supported` 非法时，advisor 启动即失败。
 
-低于 `min_supported` 的请求在进入业务逻辑前被拒绝：
+低于 `min_supported` 的请求在进入业务逻辑前被拒绝，错误体沿用通用格式并附 `min_supported`：
 
 ```json
-{"ok": false, "error": "upgrade_required", "message": "…", "min_supported": "0.1.6"}
+{"error": {"code": "upgrade_required",
+           "message": "client version 0.1.5 is below minimum 0.1.6",
+           "min_supported": "0.1.6"}}
 ```
 
 - HTTP 状态 `426 Upgrade Required`，响应体至少含 `error` 与 `min_supported`；适用于 `/gui/login/start`、`/gui/login/poll`、`/gui/sessions`、`/gui/logout`。
@@ -358,6 +360,7 @@ v1 中「revoked 终态再申请 → 409」作废（已定 2026-11-16）；旧 `
 | device_token 被盗 = 可领该用户活跃会话的流令牌 | 与 ingest 明文 ws 同级受信面 | v1 受信网络接受；公网前补设备绑定/短 TTL/服务端吊销面 |
 | `/gui/sessions` 携流令牌过 HTTPS | 与 bot IM 下发命令同级 | 接受并记录（本表） |
 | device_token 无 TTL | 长期有效 | 手动退出/服务端清理即失效；公网前补 |
+| 版本头为客户端自报 | 可伪造以绕过强制 | 面向内部受信客户端，防呆不防篡改；公网前结合设备绑定/吊销 |
 
 ## 9. 运维面（v1.3，admin-site ↔ advisor）
 
