@@ -10,7 +10,7 @@ Windows GUI 与 `gui` 共用 PySide6 主体、recorder 上行和 `gui/launcher.p
 powershell -ExecutionPolicy Bypass -File .\gui\windows\build.ps1
 ```
 
-构建脚本建立 `gui\.venv`、安装 `recorder[windows]` 与 `gui[ui]`，使用 PyInstaller 生成单文件 exe。结果为 `gui\dist\windows\MeetingAdvisor\MeetingAdvisor-<yyyyMMdd-HHmmss>.exe`（时间戳默认取构建时刻，也可用 `-Stamp` 指定），可单独分发。程序启动时会自动将运行依赖解压到系统临时目录，启动可能需要一些时间。也可在 GitHub Actions 中手动运行 `Windows GUI build` workflow，下载产物。
+构建脚本建立 `gui\.venv`、安装 `recorder[windows]` 与 `gui[ui]`，使用 PyInstaller 生成单文件 exe。结果为 `gui\dist\windows\MeetingAdvisor\MeetingAdvisor-<yyyyMMdd-HHmmss>.exe`（时间戳默认取构建时刻，也可用 `-Stamp` 指定），可单独分发。程序启动时会自动将运行依赖解压到系统临时目录，启动可能需要一些时间。也可在 GitHub Actions 中手动运行 `Windows GUI build` workflow，下载产物。发布版本由 `gui-release.yml` 生成 `latest.json`，客户端据此自动升级。
 
 ## 使用
 
@@ -19,6 +19,8 @@ powershell -ExecutionPolicy Bypass -File .\gui\windows\build.ps1
 3. 托盘菜单点「连接」，或在设置中打开「发现会话后自动连接」；本机麦克风固定启用，无开关。
 4. 主界面显示连接状态；飞书静音时麦克风图标加斜杠。静音、检测未知或检测失效时本机 mic 暂停；确认开麦后恢复。静音期间发送的是合成零值音频，不采集 mic 声音。
 5. Windows 在连接中关闭窗口会提示「请先断开连接，再关闭窗口」，避免窗口隐藏后无法恢复；先点「断开」再关闭。最小化会把窗口收进通知区域（托盘），托盘图标按状态显示灰/绿/红，左键恢复窗口，右键菜单可连接、断开、设置或退出；首次收进托盘会提示一次。
+
+升级：托盘「检查更新」或启动后自动检查会提示新版本。Windows 安装器在退出时把当前 exe 改名为 `.old`、把下载的 `.new` 换到当前文件名并启动新进程；后续启动会清理 `.old`/`.new` 残留。若提示「更新已就绪，重新打开后生效」，直接重新打开即可。自动更新失败时使用「打开下载页」手动下载覆盖。
 
 只采集飞书相关进程输出；不使用系统全局回环。参考实现的进程环回依赖分段文件，分段边界可能丢失少量音频。麦克风跟随 Windows 默认输入设备；若飞书内部指定了不同的设备，请将 Windows 默认输入与飞书设置对齐。状态检测依赖飞书桌面会议窗口的中文无障碍控件及其可见性；无法确认状态时 mic 保持暂停。
 

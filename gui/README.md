@@ -34,9 +34,11 @@ python3 -m venv .venv
 
 GUI 安装包通过 GitHub Releases 分发（仓库 public，下载无需登录）。发布由 `.github/workflows/gui-release.yml` 驱动：
 
-1. 修改 `gui/pyproject.toml` 的 `project.version` 并合入 `main`；
-2. workflow 检测到版本号变化（`gui-v<version>` 尚不存在）后，自动构建 Windows x64 与 macOS arm64 包；
-3. 发布 `gui-v<version>` Release，附 `MeetingAdvisor-windows-x64-v<version>.exe` 与 `MeetingAdvisor-macos-arm64-v<version>.zip`。
+1. 修改 `gui/pyproject.toml` 的 `project.version`，同时按需更新 `[tool.gui.release] min_supported`（不得高于 `version`），一并合入 `main`；
+2. workflow 校验两个版本均为 `X.Y.Z` 且 `min_supported ≤ version`；检测到版本号变化（`gui-v<version>` 尚不存在）后，自动构建 Windows x64 与 macOS arm64 包；
+3. 发布 `gui-v<version>` Release，附 `MeetingAdvisor-windows-x64-v<version>.exe`、`MeetingAdvisor-macos-arm64-v<version>.zip` 与 `latest.json`（含 sha256/size、`min_supported`、`notes_url`）。
+
+客户端从 `releases/latest/download/latest.json` 检查更新；`min_supported` 同时被 advisor 用作强制升级门槛。
 
 版本号未变则不会重复构建（同一版本已有 Release 会跳过）。也可在 Actions 中手动运行 `GUI release` workflow。下载页：<https://github.com/isaachan/feishu_meeting_adviser/releases>。
 
@@ -50,7 +52,7 @@ sh gui/macos/build.sh
 
 脚本建立独立虚拟环境、预编译 Swift helper（SCK 采集 + 静音检测）并运行 PyInstaller。结果为 `gui/dist/macos/MeetingAdvisor.app`（onedir，架构跟随构建机），以及可直接分发的 `gui/dist/macos/MeetingAdvisor-macos-<arch>.zip`（ditto 压缩，保留可执行位）。也可在 GitHub Actions 中手动运行 `macOS GUI build` workflow，下载产物。
 
-不签名/不公证（v1 接受项，DESIGN §7）：首次运行请**右键打开**绕过 Gatekeeper 引导；TCC 授权（屏幕录制 = SCK 采集、麦克风 = 开 mic 时）一次授权长期有效。打包机无需在目标机安装任何依赖。
+使用稳定自签身份（默认 `MeetingAdvisor Self-Signed`）签名，保证 TCC 授权在自更新后仍归属同一应用；CI 从 Secrets 导入临时 keychain，缺签名材料时直接失败。本地首次构建可用 `sh gui/macos/make-signing-cert.sh` 生成证书后运行 `sh gui/macos/build.sh --require-signing`。仍不公证：首次运行请**右键打开**绕过 Gatekeeper 引导；TCC 授权（屏幕录制 = SCK 采集、麦克风 = 开 mic 时）一次授权长期有效。打包机无需在目标机安装任何依赖。
 
 ### Windows（.exe）
 
@@ -63,6 +65,12 @@ powershell -ExecutionPolicy Bypass -File .\gui\windows\build.ps1
 结果为 `gui\dist\windows\MeetingAdvisor\MeetingAdvisor-<yyyyMMdd-HHmmss>.exe`（单文件，时间戳默认取构建时刻）。构建、使用与验收细节见 [windows/README.md](windows/README.md)。也可在 GitHub Actions 中手动运行 `Windows GUI build` workflow。
 
 采集中关窗的平台差异：macOS 隐藏窗口继续采集；Windows 拒绝关闭并提示先断开（`src/gui/platforms/`）。
+
+## 升级
+
+- **自动**：打包形态启动后及每 4 小时检查 GitHub `latest.json`；发现新版本会弹出推荐升级（可「稍后」，同一版本下次启动再提醒）。下载并校验完成后，托盘显示「重启以完成更新」，退出时完成替换。
+- **强制**：advisor 判定客户端低于 `min_supported` 时返回 426；客户端停止会话/登录轮询并弹出不可关闭的对话框。采集中不会中断会议，采集结束后再弹。
+- **手动兜底**：GitHub 不可达、下载校验失败或替换失败时，对话框提供「打开下载页」；也可直接下载对应平台安装包覆盖安装。macOS 替换失败会回滚并重新打开旧版本；Windows 改名失败会回滚，返回 `deferred` 时提示重新打开即可生效。
 
 ## 本地日志
 
