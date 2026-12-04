@@ -90,9 +90,31 @@ jobs:
           $dir = "gui/dist/windows/MeetingAdvisor"
           Move-Item "$dir/MeetingAdvisor-${{ needs.check.outputs.version }}.exe" `
             "$dir/MeetingAdvisor-windows-x64-v${{ needs.check.outputs.version }}.exe"
+      - name: Import macOS signing certificate
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          MACOS_SIGNING_P12_BASE64: ${{ secrets.MACOS_SIGNING_P12_BASE64 }}
+          MACOS_SIGNING_PASSWORD: ${{ secrets.MACOS_SIGNING_PASSWORD }}
+          MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+        run: |
+          set -euo pipefail
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          keychain_password="$(openssl rand -hex 16)"
+          printf '%s' "$MACOS_SIGNING_P12_BASE64" | base64 -D >"$RUNNER_TEMP/signing.p12"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$RUNNER_TEMP/signing.p12" -k "$keychain" \
+            -P "$MACOS_SIGNING_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: \
+            -s -k "$keychain_password" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" \
+            $(security list-keychains -d user | tr -d '"')
+          echo "MACOS_SIGNING_IDENTITY=$MACOS_SIGNING_IDENTITY" >>"$GITHUB_ENV"
       - name: Build macOS app
         if: runner.os == 'macOS'
-        run: ./gui/macos/build.sh
+        run: ./gui/macos/build.sh --require-signing
       - name: Rename macOS artifact
         if: runner.os == 'macOS'
         run: |
@@ -105,6 +127,12 @@ jobs:
             gui/dist/windows/MeetingAdvisor/*.exe
             gui/dist/macos/*.zip
           if-no-files-found: error
+      - name: Clean up macOS signing certificate
+        if: always() && runner.os == 'macOS'
+        shell: bash
+        run: |
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/signing.p12"
 
   release:
     needs: [check, build]

@@ -3,9 +3,21 @@
 # Requires Python 3.11+ and Xcode Command Line Tools (swiftc) on the build Mac.
 set -eu
 
+require_signing=0
+for arg in "$@"; do
+    case "$arg" in
+        --require-signing) require_signing=1 ;;
+        *)
+            echo "unknown argument: $arg" >&2
+            exit 2
+            ;;
+    esac
+done
+
 root=$(cd "$(dirname "$0")/../.." && pwd)
 gui=$root/gui
 venv=$gui/.venv
+bundle_id=com.nioint.meetingadvisor
 
 if [ ! -x "$venv/bin/python" ]; then
     python3 -m venv "$venv"
@@ -38,6 +50,7 @@ iconutil -c icns "$iconset" -o "$gui/build/MeetingAdvisor.icns"
 "$venv/bin/python" -m PyInstaller --noconfirm --clean --onedir --windowed \
     --name MeetingAdvisor \
     --icon "$gui/build/MeetingAdvisor.icns" \
+    --osx-bundle-identifier "$bundle_id" \
     --distpath "$gui/dist/macos" --workpath "$gui/build/pyinstaller" \
     --specpath "$gui/build" \
     --collect-all sounddevice --collect-all keyring \
@@ -61,6 +74,28 @@ app=$gui/dist/macos/MeetingAdvisor.app
     "$app/Contents/Info.plist" 2>/dev/null || true
 /usr/libexec/PlistBuddy -c 'Add :CFBundleDisplayName string 会参谋' \
     "$app/Contents/Info.plist"
+
+# Sign after every bundle change: PyInstaller's ad-hoc signature is keyed by
+# cdhash (unstable across builds), so TCC would drop the capture permissions on
+# every upgrade. A stable self-signed identity keeps the designated requirement
+# constant. Local builds without a certificate stay ad-hoc.
+identity="${MACOS_SIGNING_IDENTITY:-}"
+if [ -n "$identity" ]; then
+    echo "Signing with identity: $identity"
+    codesign --force --deep --sign "$identity" "$app"
+    codesign --verify --deep --strict "$app"
+    if [ "$require_signing" -eq 1 ] &&
+        ! codesign -dvv "$app" 2>&1 | grep -q '^Authority='; then
+        echo "error: signature has no Authority; refusing ad-hoc build" >&2
+        exit 1
+    fi
+elif [ "$require_signing" -eq 1 ]; then
+    echo "error: --require-signing needs MACOS_SIGNING_IDENTITY" >&2
+    exit 1
+else
+    echo "WARNING: MACOS_SIGNING_IDENTITY unset; ad-hoc signature." >&2
+    echo "WARNING: TCC permissions will not survive upgrades." >&2
+fi
 
 arch=$(uname -m)
 rm -rf "$gui/dist/macos/MeetingAdvisor"  # raw onedir COLLECT output; the .app is self-contained
