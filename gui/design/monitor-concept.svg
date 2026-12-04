@@ -9,7 +9,6 @@
     .button { font-size:19px; font-weight:600; }
   </style>
   <filter id="shadow"><feDropShadow dx="0" dy="8" stdDeviation="14" flood-color="#263242" flood-opacity=".10"/></filter>
-  <pattern id="qr" width="17" height="17" patternUnits="userSpaceOnUse"><rect width="17" height="17" fill="white"/><rect width="8" height="8" fill="#263242"/><rect x="10" y="10" width="7" height="7" fill="#263242"/></pattern>
 </defs>
 <rect x="765" y="627" width="560" height="324" rx="23" fill="white" filter="url(#shadow)"/>
 <rect x="765" y="627" width="560" height="42" rx="23" fill="#fbfcfd"/>

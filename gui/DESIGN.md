@@ -10,7 +10,7 @@ GUI 客户端 = recorder 的图形分发形态：**同样的采集与上行能�
 用户流程（目标态）：
 
 1. 小A 在飞书里对会参谋 bot 说「入会 xxxxxxx」（既有链路，不变）；
-2. 打开 GUI（首次使用：默认服务器地址 `http://meetingadvisor-admin.nioint.com` 免配置直连 + 扫码登录飞书；地址可从界面修改）；
+2. 打开 GUI（首次使用：默认服务器地址 `http://meetingadvisor-admin.nioint.com` 免配置直连 + 浏览器链接登录飞书；地址可从界面修改）；
 3. GUI 后台轮询云端，主界面直接显示该用户唯一活跃会话；
 4. 手动模式点「连接」，自动模式发现会话后连接；本机麦克风固定启用；
 5. 主界面只显示连接状态及静音图标；「断开」走干净收尾；关窗隐藏窗口、连接继续。
@@ -22,7 +22,7 @@ GUI 客户端 = recorder 的图形分发形态：**同样的采集与上行能�
 | # | 决策 | 选择 |
 |---|---|---|
 | D1 | 云端通道 | advisor 新增 GUI 端点 `/gui/*`，经现有 HTTPS 反代域名暴露（不新建服务节点） |
-| D2 | 身份方案 | 云端 device-flow 扫码：GUI 只获 **device_token**（设备凭据），user token 留在 auth，红线不破 |
+| D2 | 身份方案 | 云端 device-flow 链接登录：GUI 只获 **device_token**（设备凭据），user token 留在 auth，红线不破 |
 | D3 | 进程模型 | 同进程：GUI 直接 import recorder 的 `CaptureSession`/`SourceUplink`（TCC 权限归 GUI，只弹一次；SCK Swift helper 子进程不变） |
 | D4 | 技术栈 | PySide6（Qt）；跨平台代码，mac 先行打包 .app，Windows 同代码出 .exe |
 | D5 | 能力边界 | 只做发现 + 确认 + 监控 + 停止采集 |
@@ -48,7 +48,7 @@ GUI 客户端 = recorder 的图形分发形态：**同样的采集与上行能�
 - 新增交互只有一条：GUI ↔ advisor `/gui/*`（HTTPS）。采集上行、入会、决策、通知全部沿用既有契约，零改动。
 - 模块依赖纪律的显式例外：`gui` **直接依赖 recorder 包**（它是 recorder 的 UI 壳，同属 laptop 侧分发形态）；对 advisor/auth 仍只走契约 HTTP。
 
-## 4. 身份与登录（device-flow 扫码）
+## 4. 身份与登录（device-flow 链接登录）
 
 目的：识别 laptop 属于哪个飞书用户（open_id / name / email，如 "Kai Han (kai.han@nio.com)"），并让 GUI 后续查询持有可鉴权的设备凭据。**user_access_token / refresh_token 全程不出云**。
 
@@ -59,8 +59,8 @@ GUI                    advisor /gui                auth                     飞�
  │                        │  {open_id:null,          │                       │
  │                        │   intent:"gui:login"}    │  PKCE+state(discovery)│
  │◄─ login_url+device_code+expires_at ──┐            │                       │
- │ [显示 QR(=login_url) + 浏览器打开链接] │            │                       │
- │   手机飞书扫码 ─────────────────────────────────────────────────────────►│ 授权页
+ │ [显示登录链接(=login_url)]            │            │                       │
+ │   浏览器打开链接完成飞书授权 ──────────────────────────────────────────►│ 授权页
  │                        │                          │◄─ /oauth/callback ────┤
  │                        │                          │  换取+user_info       │
  │                        │                          │  凭据按 open_id 落库   │
@@ -71,9 +71,9 @@ GUI                    advisor /gui                auth                     飞�
 ```
 
 - **发现式登录**：auth 现契约要求 state 预绑定 open_id（防串换）。GUI 场景 open_id 恰是待发现项 → v1.2 允许 `intent:"gui:login"` 时 `open_id` 缺省，回调后 user_info 的 open_id **采纳**为主体；其他 intent 仍严格绑定校验。
-- **额外收益**：扫码申请的 scopes 即日历读取 + offline_access，登录同时完成 OAuth 凭据托管——之后小A 说「入会」不会再收到授权链接。
+- **额外收益**：登录申请的 scopes 即日历读取 + offline_access，登录同时完成 OAuth 凭据托管——之后小A 说「入会」不会再收到授权链接。
 - device_token：`dt-` 前缀 + ≥32B urlsafe 随机；advisor 只存哈希（devices 表：`token_sha256, open_id, created_at, last_seen_at`）；本地存 Keychain（Windows 走 Credential Manager，同 keyring 接口）。v1 无 TTL，退出登录/服务端清理即失效。
-- 防冒领：领 token 需同时持有 `device_code`（仅在 GUI）与完成 OAuth 的 `state`（仅扫码者链路），两者均随机一次性、TTL 10 min。
+- 防冒领：领 token 需同时持有 `device_code`（仅在 GUI）与完成 OAuth 的 `state`（仅登录链路），两者均随机一次性、TTL 10 min。
 - 顶栏常显身份 "Kai Han (kai.han@nio.com)"——用错账号时列表为空可自解释。
 
 ## 5. 云端契约变更草案（评审后回写正式契约）
@@ -128,7 +128,7 @@ gui/
     __main__.py           # python -m gui 入口
     config.py             # server_url/device_token 读写（keyring + QSettings 兜底）
     api.py                # /gui/* 客户端（stdlib urllib，超时/线性退避）
-    login.py              # device-flow 控制器（QR pixmap、poll 循环、token 落库）
+    login.py              # device-flow 控制器（poll 循环、token 落库）
     sessions.py           # 会话轮询器（QTimer，空闲 10s / 采集中 5s）
     capture.py            # 组装 recorder 采集栈（QThread 内跑，Qt 信号上报 stats）
     platforms/            # macos/windows/generic：采集源、留存目录、关窗策略
@@ -139,12 +139,12 @@ gui/
 ### 6.2 客户端状态机
 
 ```text
-boot → 无 device_token：扫码登录 → 单会话主页
+boot → 无 device_token：链接登录 → 单会话主页
      → 有 device_token：单会话主页
-主页 → 设置 → 同服务器返回主页；换址清 token 并重新扫码
+主页 → 设置 → 同服务器返回主页；换址清 token 并重新登录
 主页（无会话）→ 发现唯一 running 会话 → 手动或自动连接 → 已入会
 已入会 → 手动断开／会话 paused、draining、ended → 主页红／灰状态
-任何 401 bad_token → 扫码登录
+任何 401 bad_token → 重新登录
 ```
 
 自动连接同一会话仅尝试一次；paused 后恢复 running 不自动重录。采集中可进入设置并关闭自动连接，再从主页手动断开。
@@ -161,7 +161,7 @@ boot → 无 device_token：扫码登录 → 单会话主页
 
 - 主界面收敛为仅包住状态圆圈的小窗（约 120×120 客户区，保留系统标题栏）；颜色表达状态：灰色无会话、红色断开、绿色已连接，飞书静音时麦克风图标加斜杠，悬停显示状态文字。连接/断开/设置走托盘菜单。界面不显示“声音”“采集”等敏感文案或技术计数。
 - 设置从托盘菜单进入，以独立窗口覆盖在当前页面之上（关闭即回原页面，后台轮询不中断）；仅保留 server URL 和“发现会话后自动连接”（默认关）；本机麦克风固定启用，无开关。
-- 登录页保留二维码与浏览器打开入口，二维码缩至 ≤260px。主窗体登录后收敛为小型监视器；无需选择会话。服务意外返回多个会话时客户端拒绝任意选择并报告异常。
+- 登录页只显示浏览器登录链接，点击后在浏览器完成飞书登录。主窗体登录后收敛为小型监视器；无需选择会话。服务意外返回多个会话时客户端拒绝任意选择并报告异常。
 - 自动连接每个会话只尝试一次，避免失败后反复启动。paused 后停止连接，恢复 running 不自动重录，沿用 STATE_MACHINES v2 决策。
 
 ### 6.5 常驻形态与托盘交互（2026-11-27 增补，v1.1）
@@ -198,7 +198,7 @@ boot → 无 device_token：扫码登录 → 单会话主页
 | G1 | 契约回写 | §5 草案回写三份契约并 bump（ADVISOR_API v1.2 / AUTH v1.2 / DEPLOYMENT v0.5） | 评审通过，含时序示例 |
 | G2 | auth 改动 | 发现式 start、回调落 user_info、`GET /authorize/status` | 单测：discovery 采纳主体/其他 intent 仍防串换/status 三态/不回 token |
 | G3 | advisor GUI 面 | devices 表 + 四端点（login/start·poll·sessions·logout），args 组装复用建会逻辑 | 单测：冒充 bad_token/poll 冒领防护/draining 无 args/响应无用户凭据（红线断言） |
-| G4 | GUI 骨架 | PySide6 壳 + 设置/登录/列表 + api/poller（对桩 server） | 桩模式登录→列表全流程；401 重扫码（命令行形态） |
+| G4 | GUI 骨架 | PySide6 壳 + 设置/登录/列表 + api/poller（对桩 server） | 桩模式登录→列表全流程；401 重新登录（命令行形态） |
 | G5 | 采集集成 | capture.py + 监控页 + 停止/会话结束联动 + 关窗语义（D7） | 桩 ingest 端到端：发现→采集→ack 增长→干净停止；合盖/断网重连（命令行形态） |
 | G6a | 命令行形态验收 | 干净 venv + `python -m gui` 跑真实链路 | §10 阶段一取证 |
 | G6b | 打包验收 | PyInstaller .app + 文档 + 干净 Mac 实测 | §10 阶段二取证（重点 TCC/Gatekeeper/打包差异） |
@@ -218,7 +218,7 @@ boot → 无 device_token：扫码登录 → 单会话主页
 
 ## 10. 验收口径（G6a 命令行形态 → G6b 打包形态）
 
-**阶段一（G6a，命令行）**：干净 venv 安装 → `python -m gui` → 设置页输入服务器地址 → 扫码登录（顶栏出现身份）→ 飞书发「入会」→ 主页 ≤10s 显示唯一会话 → 手动／自动连接 → 绿色「已入会」与静音图标 → bot 收到决策通知 → 最小化收进托盘、从托盘恢复（D8）→ 关窗采集继续（Dock 恢复）→ 断开连接干净收尾（`stopped` 确认）→ 飞书「结束会议」→ 会话 ended、GUI 自动回主页。
+**阶段一（G6a，命令行）**：干净 venv 安装 → `python -m gui` → 设置页输入服务器地址 → 浏览器链接登录（顶栏出现身份）→ 飞书发「入会」→ 主页 ≤10s 显示唯一会话 → 手动／自动连接 → 绿色「已入会」与静音图标 → bot 收到决策通知 → 最小化收进托盘、从托盘恢复（D8）→ 关窗采集继续（Dock 恢复）→ 断开连接干净收尾（`stopped` 确认）→ 飞书「结束会议」→ 会话 ended、GUI 自动回主页。
 
 **阶段二（G6b，打包 .app）**：干净 Mac 装 .app → 右键打开（Gatekeeper 引导）→ TCC 授权一次 → 重复阶段一关键路径（登录/发现/采集/干净停止/关窗继续）；对比确认打包形态无行为差异。
 
