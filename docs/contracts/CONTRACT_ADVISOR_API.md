@@ -512,5 +512,5 @@ schema 14 迁移说明和 Bot 私有 context／卡片数据保留规则见 [BOT_
 - `meetings`：已结束且有实际音频证据（`last_audio_at > started_at`，或历史会话 `sources.acked_sequence > 0`）的会话按 `meeting_instance_key` 去重；同场重开只算一场。
 - `minutes`：合格会话时长之和，单场上限 12 小时，向下取整为分钟。
 - `suggestions`：合格会话中 `kind='reply' AND channel='local'` 的 `COUNT(DISTINCT answer_uuid)`。
-- 排除已启用的 supervisor 账号；不返回 owner、会议号、标题、建议正文或凭据。
+- 包含 supervisor 等所有账号的真实会议；不返回 owner、会议号、标题、建议正文或凭据。
 - 官网服务器每 30 分钟拉取并原子写入 `stats/stats.json`；失败保留上一份。完整口径与回滚见 [PUBLIC_STATS](../plans/PUBLIC_STATS.md)。

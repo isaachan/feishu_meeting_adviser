@@ -763,7 +763,7 @@ class PublicStatsTests(ApiBase):
                 context_version=None, recipients=('ou_A', 'ou_B'),
                 now=self.START if start is None else start)
 
-    def test_aggregates_dedupe_instances_and_exclude_supervisors_and_silent(self):
+    def test_aggregates_dedupe_instances_and_exclude_silent(self):
         first = self.create()
         self.finish(first, duration=3600)
         reopened = self.create()  # same meeting instance, new session
@@ -788,9 +788,9 @@ class PublicStatsTests(ApiBase):
                                      'minutes', 'suggestions'})
         self.assertEqual(body['schema'], 1)
         self.assertTrue(body['generated_at'].endswith('Z'))
-        self.assertEqual(body['meetings'], 1)
-        self.assertEqual(body['minutes'], 75)  # (3600 + 900) / 60
-        self.assertEqual(body['suggestions'], 3)
+        self.assertEqual(body['meetings'], 2)
+        self.assertEqual(body['minutes'], 95)  # (3600 + 900 + 1200) / 60
+        self.assertEqual(body['suggestions'], 4)
 
     def test_historical_audio_is_counted_from_source_ack(self):
         session = self.create(meeting_no='555555555', event_id='evt_legacy')
@@ -807,11 +807,9 @@ class PublicStatsTests(ApiBase):
         self.assertEqual(body['meetings'], 1)
         self.assertEqual(body['minutes'], 10)
 
-    def test_duration_caps_at_twelve_hours_and_null_supervisor_open_id_is_ignored(self):
+    def test_duration_caps_at_twelve_hours(self):
         session = self.create(meeting_no='444444444', event_id='evt_long')
         self.finish(session, duration=13 * 3600)
-        self.store.put_supervisor_grant('unresolved', open_id=None, enabled=True,
-                                        now=self.START)
         _, body = self.get('/public-stats')
         self.assertEqual(body['meetings'], 1)
         self.assertEqual(body['minutes'], 12 * 60)

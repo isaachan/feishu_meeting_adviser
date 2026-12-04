@@ -528,7 +528,8 @@ class SessionStore:
         Accepted audio is proven by a post-start ``last_audio_at`` or, for
         sessions migrated before that clock existed, by a source ACK with a
         positive sequence. The source check keeps historical meetings counted
-        without treating a connected-but-silent recorder as audio.
+        without treating a connected-but-silent recorder as audio. Supervisor
+        accounts are included: they also represent real meetings.
         """
         try:
             row = self._db.execute(
@@ -541,9 +542,6 @@ class SessionStore:
                              SELECT 1 FROM sources AS src
                              WHERE src.session_id=s.session_id
                                AND src.acked_sequence > 0))
-                         AND NOT EXISTS (
-                             SELECT 1 FROM supervisor_grants AS g
-                             WHERE g.enabled=1 AND g.open_id=s.owner_open_id)
                    ),
                    summary AS (
                        SELECT COUNT(DISTINCT meeting_instance_key) AS meetings,
