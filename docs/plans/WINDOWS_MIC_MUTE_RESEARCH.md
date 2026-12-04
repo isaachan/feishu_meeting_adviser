@@ -2,6 +2,8 @@
 
 状态：开发前调研，供评审；本文描述参考代码的实际行为及接入当前项目的关注点，不代表 Windows 客户端已经实现。
 
+> 2026-12-05：`gui/`、`recorder/`、`assets/` 已迁至 [meetingadvisor-client](https://github.com/isaachan/meetingadvisor-client)，下文出现的本仓路径为历史引用。
+
 ## 1. 目标与范围
 
 Windows 会参谋客户端共享现有 Mac GUI 主体，使用 Windows 平台适配层采集飞书会议声音和本机 mic。mic 应随飞书会议中小 A 的静音状态联动：静音时停止采集小 A 的 mic 音频，开麦时恢复；Mac 的静音检测暂不实现。远端声音仅采集飞书相关进程的输出。
