@@ -5,6 +5,7 @@ discovery with recorder_command_args, draining null-args, logout idempotence
 and the credential red line (no user OAuth tokens in any GUI response).
 """
 import json
+import logging
 import threading
 import time
 import unittest
@@ -14,6 +15,7 @@ from urllib import error, parse, request
 
 from advisor.api import AdvisorApi, StubCalendarValidator, build_api_server
 from advisor.auth_client import AuthorizationRequired, AuthUnavailable
+from advisor.gui_policy import GuiPolicy, load_gui_policy
 from advisor.store import SessionStore
 
 OPENER = request.build_opener(request.ProxyHandler({}))
@@ -67,6 +69,8 @@ class SupervisorSpy:
 
 
 class GuiFaceBase(unittest.TestCase):
+    GUI_POLICY = None
+
     def setUp(self):
         self.tmp = TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -80,7 +84,10 @@ class GuiFaceBase(unittest.TestCase):
                               calendar_validator=StubCalendarValidator(),
                               ingest_url='ws://127.0.0.1:8400/ingest',
                               clock=self.clock)
-        self.server = build_api_server(self.api, host='127.0.0.1', port=0)
+        if self.GUI_POLICY is not None:
+            self.GUI_POLICY._warned.clear()
+        self.server = build_api_server(self.api, host='127.0.0.1', port=0,
+                                       gui_policy=self.GUI_POLICY)
         self.port = self.server.server_address[1]
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
@@ -89,26 +96,37 @@ class GuiFaceBase(unittest.TestCase):
     def url(self, path):
         return f'http://127.0.0.1:{self.port}{path}'
 
-    def get(self, path, token=None):
+    def get(self, path, token=None, version=None):
         headers = {}
         if token is not None:
             headers['Authorization'] = 'Bearer ' + token
+        if version is not None:
+            headers['X-Client-Version'] = version
         req = request.Request(self.url(path), method='GET', headers=headers)
         with OPENER.open(req, timeout=5) as response:
             return response.status, json.loads(response.read())
 
-    def post(self, path, body=None, token=None):
+    def post(self, path, body=None, token=None, version=None):
         headers = {'Content-Type': 'application/json'}
         if token is not None:
             headers['Authorization'] = 'Bearer ' + token
+        if version is not None:
+            headers['X-Client-Version'] = version
         req = request.Request(self.url(path), data=json.dumps(body or {}).encode(),
                               method='POST', headers=headers)
         with OPENER.open(req, timeout=5) as response:
             return response.status, json.loads(response.read())
 
-    def get_error(self, path, token=None):
+    def get_error(self, path, token=None, version=None):
         try:
-            self.get(path, token)
+            self.get(path, token, version)
+            self.fail('expected HTTPError')
+        except error.HTTPError as exc:
+            return exc.code, json.loads(exc.read())
+
+    def post_error(self, path, body=None, token=None, version=None):
+        try:
+            self.post(path, body, token, version)
             self.fail('expected HTTPError')
         except error.HTTPError as exc:
             return exc.code, json.loads(exc.read())
@@ -240,6 +258,52 @@ class SessionsFaceTests(GuiFaceBase):
         self.assertEqual(code, 401)
         status, body = self.post('/gui/logout', {}, token)  # idempotent
         self.assertEqual((status, body), (200, {'ok': True}))
+
+
+class GuiVersionGateTests(GuiFaceBase):
+    GUI_POLICY = GuiPolicy('0.1.6')
+
+    def test_blocks_old_version_on_every_gui_endpoint(self):
+        cases = [
+            ('post', '/gui/login/start', None),
+            ('get', '/gui/login/poll?device_code=dc-x', None),
+            ('get', '/gui/sessions', 'dt-x'),
+            ('post', '/gui/logout', 'dt-x'),
+        ]
+        for method, path, token in cases:
+            if method == 'post':
+                code, body = self.post_error(path, {}, token, version='0.1.5')
+            else:
+                code, body = self.get_error(path, token, version='0.1.5')
+            self.assertEqual(code, 426, path)
+            self.assertEqual(body['error']['code'], 'upgrade_required')
+            self.assertEqual(body['error']['min_supported'], '0.1.6')
+
+    def test_allows_minimum_and_newer(self):
+        status, _ = self.post('/gui/login/start', version='0.1.6')
+        self.assertEqual(status, 200)
+        status, _ = self.post('/gui/login/start', version='0.1.7')
+        self.assertEqual(status, 200)
+
+    def test_missing_or_unparseable_version_is_zero(self):
+        code, body = self.get_error('/gui/sessions')
+        self.assertEqual(code, 426)
+        self.assertEqual(body['error']['min_supported'], '0.1.6')
+        code, _ = self.post_error('/gui/login/start', {}, version='dev')
+        self.assertEqual(code, 426)
+
+    def test_rejection_logging_is_deduplicated_per_version(self):
+        with self.assertLogs('advisor.gui_policy', level='DEBUG') as captured:
+            self.get_error('/gui/sessions', version='0.1.5')
+            self.get_error('/gui/sessions', version='0.1.5')
+            self.get_error('/gui/sessions', version='0.1.4')
+        warnings = [r for r in captured.records
+                    if r.levelno == logging.WARNING]
+        self.assertEqual(len(warnings), 2)
+
+    def test_non_gui_paths_are_not_gated(self):
+        status, _ = self.get('/healthz', version='0.1.5')
+        self.assertEqual(status, 200)
 
 
 class DeviceStoreTests(unittest.TestCase):

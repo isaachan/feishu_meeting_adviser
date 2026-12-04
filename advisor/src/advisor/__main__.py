@@ -9,6 +9,7 @@ from pathlib import Path
 from . import __version__
 from .api import AdvisorApi, StubCalendarValidator, build_api_server
 from .auth_client import HttpAuthClient
+from .gui_policy import load_gui_policy
 from .ingest import IngestServer, start_ingest_thread
 from meeting_shared.jsonlog import setup_logging
 from .model_backend import RemoteModelBackend
@@ -63,6 +64,8 @@ def main() -> None:
                             '(default: noam)')
     serve.add_argument('--nsdp-nag-s', type=float, default=300,
                        help='re-authorization DM reminder interval seconds')
+    serve.add_argument('--gui-policy', type=Path, default=None,
+                       help='path to gui/pyproject.toml for the client version gate')
 
     args = parser.parse_args()
     setup_logging('advisor', version=__version__)
@@ -71,6 +74,15 @@ def main() -> None:
         SessionStore.initialize(args.data_dir / 'adviser.sqlite3')
         print('initialized', args.data_dir / 'adviser.sqlite3')
         return
+
+    gui_policy = None
+    try:
+        gui_policy = load_gui_policy(args.gui_policy)
+    except ValueError as exc:
+        parser.error(str(exc))
+    if gui_policy is not None:
+        LOG.info('gui policy: min_supported=%s source=%s',
+                 gui_policy.min_supported, args.gui_policy)
 
     database = args.data_dir / 'adviser.sqlite3'
     if not database.exists():
@@ -132,7 +144,8 @@ def main() -> None:
                       docs_fetcher=docs_fetcher)
     stop_ingest = start_ingest_thread(ingest)
     supervisor.start()
-    server = build_api_server(api, host=args.api_host, port=args.api_port)
+    server = build_api_server(api, host=args.api_host, port=args.api_port,
+                              gui_policy=gui_policy)
     LOG.info('advisor %s: api on %s, ingest on %s (model=%s)',
              __version__, server.server_address, args.ingest_port, args.model)
     def stop(signum, frame):

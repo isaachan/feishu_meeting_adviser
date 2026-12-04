@@ -17,6 +17,7 @@ from .auth_client import AuthorizationRequired, AuthUnavailable
 from .control import record_effect
 from .errors import StateError, StorageError
 from .feishu_docs import DocsFetch
+from .gui_policy import GuiPolicy
 from .persistence import ADHOC_CALENDAR_ID, meeting_instance_key
 from .store import SessionStore
 
@@ -874,7 +875,8 @@ class AdvisorApi:
         return {'ok': True}
 
 
-def build_api_server(api: AdvisorApi, host='127.0.0.1', port=8380):
+def build_api_server(api: AdvisorApi, host='127.0.0.1', port=8380,
+                     gui_policy: GuiPolicy | None = None):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format, *args):
             pass
@@ -916,6 +918,18 @@ def build_api_server(api: AdvisorApi, host='127.0.0.1', port=8380):
             return value[len('Bearer '):].strip()
 
         def _run(self, action):
+            path = self.path.split('?')[0]
+            if gui_policy is not None and path.startswith('/gui/'):
+                blocked = gui_policy.check(
+                    self.headers.get('X-Client-Version'))
+                if blocked is not None:
+                    gui_policy.note_rejection(path, blocked)
+                    self._reply(426, {'error': {
+                        'code': 'upgrade_required',
+                        'message': (f'client version {blocked} is below '
+                                    f'minimum {gui_policy.min_supported}'),
+                        'min_supported': gui_policy.min_supported}})
+                    return
             try:
                 status = 200
                 payload, replay = action()
@@ -923,7 +937,6 @@ def build_api_server(api: AdvisorApi, host='127.0.0.1', port=8380):
                     payload, replay = payload
                 if replay:
                     status = 200
-                path = self.path.split('?')[0]
                 quiet = (self.command == 'GET'
                          and (path == '/healthz' or path == '/outbox/pending'
                               or path == '/gui/login/poll' or path == '/gui/sessions'
