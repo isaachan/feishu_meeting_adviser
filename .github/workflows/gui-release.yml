@@ -30,6 +30,26 @@ jobs:
         run: |
           version="$(python3 -c 'import tomllib; print(tomllib.load(open("gui/pyproject.toml", "rb"))["project"]["version"])')"
           min_supported="$(python3 -c 'import tomllib; d=tomllib.load(open("gui/pyproject.toml", "rb")); print(d.get("tool", {}).get("gui", {}).get("release", {}).get("min_supported", d["project"]["version"]))')"
+          python3 - "$version" "$min_supported" <<'PY'
+          import os, re, sys
+          version, min_supported = sys.argv[1], sys.argv[2]
+          pattern = re.compile(r"^\d+\.\d+\.\d+$")
+          errors = []
+          if not pattern.match(version):
+              errors.append(f"project.version {version!r} is not X.Y.Z")
+          if not pattern.match(min_supported):
+              errors.append(f"tool.gui.release.min_supported {min_supported!r} is not X.Y.Z")
+          if not errors and tuple(map(int, min_supported.split("."))) > tuple(map(int, version.split("."))):
+              errors.append(
+                  f"min_supported {min_supported} > version {version}; "
+                  "this would force every client, including the one being released")
+          if errors:
+              for error in errors:
+                  print(f"::error::{error}")
+                  with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+                      summary.write(f"::error::{error}\n")
+              sys.exit(1)
+          PY
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "min_supported=$min_supported" >> "$GITHUB_OUTPUT"
           if gh release view "gui-v$version" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
