@@ -13,6 +13,7 @@ KEY_DEVICE_TOKEN = 'device_token'
 KEY_AUTO_CONNECT = 'auto_connect'
 KEY_TRAY_HINT_SHOWN = 'tray_hint_shown'
 KEY_LEGACY_MIGRATED = 'legacy_migrated'
+KEY_DEFERRED_VERSION = 'deferred_update_version'
 
 # 首开免配置：未显式保存过地址时使用的默认会参谋服务器（docs/DEPLOYMENT.md）。
 DEFAULT_SERVER_URL = 'http://meetingadvisor-admin.nioint.com'
@@ -157,3 +158,18 @@ def save_device_token(store, token):
 
 def clear_device_token(store):
     store.delete(KEY_DEVICE_TOKEN)
+
+
+def deferred_version(store):
+    """Version the user asked to be reminded about on the next launch."""
+    return store.get(KEY_DEFERRED_VERSION) or None
+
+
+def save_deferred_version(store, version):
+    if not isinstance(version, str) or not version:
+        raise ValueError('version required')
+    store.set(KEY_DEFERRED_VERSION, version)
+
+
+def clear_deferred_version(store):
+    store.delete(KEY_DEFERRED_VERSION)

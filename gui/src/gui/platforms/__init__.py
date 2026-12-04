@@ -30,6 +30,11 @@ def log_root() -> Path:
     return _impl().log_root()
 
 
+def update_root() -> Path:
+    """Where downloaded update archives are staged (not the install dir)."""
+    return _impl().update_root()
+
+
 def close_while_capturing() -> str:
     """'hide' keeps capturing with the window hidden; 'block' refuses to close."""
     return _impl().close_while_capturing()

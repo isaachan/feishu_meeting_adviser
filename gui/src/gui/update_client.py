@@ -86,11 +86,12 @@ def asset_for(manifest, *, platform_name=None, machine=None):
     return asset if isinstance(asset, dict) else None
 
 
-def download(asset, dest_dir, *, opener=None, timeout=60.0):
+def download(asset, dest_dir, *, opener=None, timeout=60.0, progress=None):
     """Stream ``asset`` into ``dest_dir``, then verify and atomically rename.
 
     Writes ``<name>.part`` and only replaces the final file after size and
-    sha256 match. A failure removes the partial file.
+    sha256 match. A failure removes the partial file. ``progress`` is called
+    with ``(received, total)`` after every chunk.
     """
     name = os.path.basename(asset['name'])
     if not name or name in ('.', '..'):
@@ -100,6 +101,7 @@ def download(asset, dest_dir, *, opener=None, timeout=60.0):
     dest = dest_dir / name
     part = dest_dir / (name + '.part')
     url = asset['url']
+    total = asset['size']
     opener = opener or _opener_for(url)
     digest = hashlib.sha256()
     size = 0
@@ -113,7 +115,9 @@ def download(asset, dest_dir, *, opener=None, timeout=60.0):
                     handle.write(chunk)
                     digest.update(chunk)
                     size += len(chunk)
-        if size != asset['size']:
+                    if progress is not None:
+                        progress(size, total)
+        if size != total:
             raise UpdateError('下载大小与清单不一致')
         if digest.hexdigest().lower() != asset['sha256'].lower():
             raise UpdateError('下载校验和与清单不一致')

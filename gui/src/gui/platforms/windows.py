@@ -25,5 +25,11 @@ def log_root() -> Path:
     return root / 'gui' / 'logs'
 
 
+def update_root() -> Path:
+    base = os.environ.get('LOCALAPPDATA')
+    root = Path(base) if base else Path.home() / 'AppData' / 'Local'
+    return root / 'gui' / 'updates'
+
+
 def close_while_capturing() -> str:
     return 'block'

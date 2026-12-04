@@ -20,5 +20,9 @@ def log_root() -> Path:
     return Path.home() / '.local' / 'state' / 'gui' / 'logs'
 
 
+def update_root() -> Path:
+    return Path.home() / '.local' / 'state' / 'gui' / 'updates'
+
+
 def close_while_capturing() -> str:
     return 'hide'
