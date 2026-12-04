@@ -4,7 +4,7 @@
 
 - [x] **T26 · docs 计划文档归位 `docs/plans`**（2026-12-04 完成）：按会参谋标准流程，把被 TODO task 引用的任务方案/设计稿移入 `docs/plans/`：`FEISHU_RICH_TEXT_REPLY`、`GUI_AUTO_UPDATE`、`LLM_GATEWAY_PERFORMANCE_MEASUREMENT`、`OPENCODE_MEETING_SESSION`、`STT_SHUTDOWN_HANDSHAKE`、`NSDP_OWNER_RELEASE_CACHE`；`DEPLOYMENT`/`STATE_MACHINES` 作为长期 living 文档留在 `docs/`；已同步更新 TODO、docs、llm-gateway 等处的相对链接。
 
-- [ ] **T25 · GUI 自动版本检查与升级（推荐 + 强制）**（2026-12-04 立项，未实施）：GUI 客户端检查 GitHub Releases 上的新版本并自更新；推荐升级由用户选时机，强制升级由 advisor 校验 `X-Client-Version`、拒绝低于 `min_supported` 的客户端硬保证；macOS 构建改用稳定自签证书，升级后保留 TCC 授权。决策、方案、任务拆解（A–F 共 25 项，每项一个 commit）、上线步骤与验收见 [GUI_AUTO_UPDATE.md](docs/plans/GUI_AUTO_UPDATE.md)。
+- [x] **T25 · GUI 自动版本检查与升级（推荐 + 强制）**（2026-12-04 立项并实现，待真机与生产验收）：GUI 客户端检查 GitHub Releases 上的新版本并自更新；推荐升级由用户选时机，强制升级由 advisor 校验 `X-Client-Version`、拒绝低于 `min_supported` 的客户端硬保证；macOS 构建改用稳定自签证书，升级后保留 TCC 授权。已完成 A–E 全部实现与 F1–F3/F5 自动化验证；F4 真机（macOS 自更新、Windows 三步替换）待执行。决策、方案、任务拆解见 [GUI_AUTO_UPDATE.md](docs/plans/GUI_AUTO_UPDATE.md)。
 
 - [ ] **T22 · 官网接入桌面客户端下载**：为 macOS ZIP、Windows x64 EXE 接入正式发布产物，展示版本和平台要求，验证平台链接可用；目前官网仅展示平台及安装说明。
 - [ ] **T23 · 官网接入客户端累计下载次数**：确定下载计数来源和统计口径（如重试、自动化流量及跨平台汇总），上线公开汇总值；目前显示「—」。
