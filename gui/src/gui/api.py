@@ -6,6 +6,21 @@ the device_token and login URLs.
 import json
 from urllib import error, parse, request
 
+LOOPBACK_HOSTS = ('localhost', '127.0.0.1', '::1')
+
+
+def _opener_for(base_url):
+    """Use system/corporate proxies except for loopback test targets.
+
+    The GUI runs on organizer laptops inside the intranet, where HTTP may only
+    be reachable through the configured proxy. Disabling proxies made the
+    client fail with intermittent timeouts even though the server was up.
+    """
+    host = (parse.urlsplit(base_url).hostname or '').lower()
+    if host in LOOPBACK_HOSTS or host.endswith('.localhost'):
+        return request.build_opener(request.ProxyHandler({}))
+    return request.build_opener()
+
 
 class ApiError(Exception):
     """Non-2xx reply; ``code`` follows the contract (bad_token/expired/...)."""
@@ -28,7 +43,7 @@ class GuiApiClient:
             raise ValueError('server url must start with http:// or https://')
         self.base_url = value
         self.timeout = timeout
-        self._open = opener or request.build_opener(request.ProxyHandler({})).open
+        self._open = opener or _opener_for(value).open
 
     def _call(self, method, path, *, body=None, token=None):
         headers = {'Accept': 'application/json'}

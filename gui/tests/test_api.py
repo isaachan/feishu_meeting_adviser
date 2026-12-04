@@ -3,11 +3,33 @@ import json
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest import mock
 from urllib import error, parse, request
 
+from gui import api as api_mod
 from gui.api import ApiError, GuiApiClient, NetworkError
 
 OPENER = request.build_opener(request.ProxyHandler({}))
+
+
+class OpenerSelectionTests(unittest.TestCase):
+    def test_loopback_bypasses_proxy(self):
+        for url in ('http://127.0.0.1:8380', 'http://localhost:8380',
+                    'http://[::1]:8380'):
+            with mock.patch.object(api_mod.request, 'build_opener',
+                                   return_value='LOCAL') as build:
+                self.assertEqual(api_mod._opener_for(url), 'LOCAL')
+            proxy = build.call_args.args[0]
+            self.assertIsInstance(proxy, request.ProxyHandler)
+            self.assertEqual(proxy.proxies, {}, url)
+
+    def test_remote_honors_system_proxy(self):
+        with mock.patch.object(api_mod.request, 'build_opener',
+                               return_value='REMOTE') as build:
+            opener = api_mod._opener_for(
+                'http://meetingadvisor-admin.nioint.com')
+            self.assertEqual(opener, 'REMOTE')
+        build.assert_called_once_with()
 
 
 class FakeGuiServer:
