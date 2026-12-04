@@ -35,6 +35,11 @@ def update_root() -> Path:
     return _impl().update_root()
 
 
+def installer():
+    """Platform update handoff implementation (prepare/commit)."""
+    return _impl().installer()
+
+
 def close_while_capturing() -> str:
     """'hide' keeps capturing with the window hidden; 'block' refuses to close."""
     return _impl().close_while_capturing()

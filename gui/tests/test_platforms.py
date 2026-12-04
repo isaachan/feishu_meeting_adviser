@@ -49,6 +49,18 @@ class PlatformPolicyTests(unittest.TestCase):
             self.assertEqual(platforms.update_root(),
                              Path.home() / '.local/state/gui/updates')
 
+    def test_installer_dispatch(self):
+        from gui.platforms.generic import GenericInstaller
+        from gui.platforms.macos import MacInstaller
+        from gui.platforms.windows import WindowsInstaller
+
+        with patch('gui.platforms.sys.platform', 'linux'):
+            self.assertIsInstance(platforms.installer(), GenericInstaller)
+        with patch('gui.platforms.sys.platform', 'darwin'):
+            self.assertIsInstance(platforms.installer(), MacInstaller)
+        with patch('gui.platforms.sys.platform', 'win32'):
+            self.assertIsInstance(platforms.installer(), WindowsInstaller)
+
 
 if __name__ == '__main__':
     unittest.main()
