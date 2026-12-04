@@ -126,7 +126,7 @@ scripts/prod-down.sh --drain --timeout 600
 
 | 入口/服务 | 监听与访问 |
 |---|---|
-| nginx | `80`；根路径交给运维台，另有 `/oauth/callback`、`/oauth/admin/callback`、`/nsdp/submit`、`/jira/submit`、`/gui/` 和 `/logs/` 路由 |
+| nginx | `80`；根路径交给运维台，另有 `/oauth/callback`、`/oauth/admin/callback`、`/nsdp/submit`、`/jira/submit`、`/gui/`、`/logs/` 和仅官网 IP 可访问的 `/public-stats` 路由 |
 | advisor ingest | `0.0.0.0:8400`；默认下发 `ws://meetingadvisor-admin.nioint.com:8400/ingest` |
 | admin-site | `127.0.0.1:8390`（nginx 反代）；浏览器 `http://meetingadvisor-admin.nioint.com/`，飞书 OAuth 登录 + `ADMIN_USERS` 白名单 |
 | auth、advisor API、STT、STT health、gateway | 分别为 localhost 的 `8381`、`8380`、`8392`、`8393`、`8377` |
@@ -139,9 +139,11 @@ scripts/prod-down.sh --drain --timeout 600
 
 ### 7.4 官网与 Prompt Studio
 
-内网 DNS `meetingadvisor.nioint.com` 指向官网服务器 `10.114.64.190`。在该服务器通过 `scripts/prompt-studio-up.sh` 部署 Studio（已有 `scripts/prompt-studio.env` 时，确认 `PROMPT_STUDIO_HOST=127.0.0.1`），再执行 `scripts/official-site-up.sh`。官网脚本发布静态文件到 `/var/www/meetingadvisor` 并维护 `meetingadvisor-official` nginx 配置，不重启 Studio 或生产服务。若 Studio 改了端口，执行官网脚本时传入相同的 `PROMPT_STUDIO_PORT`。
+内网 DNS `meetingadvisor.nioint.com` 指向官网服务器 `10.114.64.190`。在该服务器通过 `scripts/prompt-studio-up.sh` 部署 Studio（已有 `scripts/prompt-studio.env` 时，确认 `PROMPT_STUDIO_HOST=127.0.0.1`），再执行 `scripts/official-site-up.sh`。官网脚本发布静态文件到 `/var/www/meetingadvisor`，安装 `meetingadvisor-public-stats.service`/`.timer`，维护 `meetingadvisor-official` nginx 配置，不重启 Studio 或生产服务。若 Studio 改了端口，执行官网脚本时传入相同的 `PROMPT_STUDIO_PORT`。
 
-验收：打开 `http://meetingadvisor.nioint.com/` 检查页面和静态资源，打开 `http://meetingadvisor.nioint.com/prompt-studio/` 检查页面、`/prompt-studio/api/health` 和重放。详见 [Studio 反代说明](plans/PROMPT_STUDIO_REVERSE_PROXY.md)。
+官网统计由 Prod advisor 的只读 `/public-stats` 提供；`prod-up.sh` 生成的 nginx 规则只允许 `10.114.64.190` 访问，无 token。官网服务器的 systemd timer 每 30 分钟以 `www-data` 拉取一次，原子写入 `/var/www/meetingadvisor/stats/stats.json`；失败保留上一份，页面无数据时显示「—」。口径、隐私边界与回滚见[公开统计方案](plans/PUBLIC_STATS.md)。
+
+验收：打开 `http://meetingadvisor.nioint.com/` 检查页面和静态资源，打开 `http://meetingadvisor.nioint.com/prompt-studio/` 检查页面、`/prompt-studio/api/health` 和重放；在官网服务器执行 `curl -sS http://meetingadvisor-admin.nioint.com/public-stats`、`systemctl status meetingadvisor-public-stats.timer`，并确认 `/stats/stats.json` 可访问。详见 [Studio 反代说明](plans/PROMPT_STUDIO_REVERSE_PROXY.md)。
 
 
 ## Bot 对话改版部署补充（2026-11-30）

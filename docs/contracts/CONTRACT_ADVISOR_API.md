@@ -1,5 +1,6 @@
 # Advisor 内部 API 契约（bot ↔ advisor）
 
+> **v2.14（2026-12-04）**：新增 §12 官网公开统计 `GET /public-stats`（additive）：只返回四个聚合值，由生产 nginx 仅放行官网服务器 IP；官网服务器定时拉取后静态发布，见 [PUBLIC_STATS](../plans/PUBLIC_STATS.md)。
 > **v2.13（2026-12-03）**：§3.1 `GET /sessions` 每项新增 `instance_key`（即会话的 `meeting_instance_key`，additive）：bot 用它与 `GET /meetings` 的场次 `instance_key` 精确匹配"已入会"场次，在会议列表对已入会场次展示「停止会参谋」按钮。忽略该字段的消费端不受影响。advisor/bot 同仓同步。
 >
 > **v2.12（2026-11-29）**：§2 支持**即时会议（无日历事件）**。日历解析返回 `meeting_not_found` 或 `outside_window` 时，advisor 用 owner 的 user token 调 VC `user_active_meeting` + 会议详情兜底；只有 VC 证明会议进行中且调用者**在会**并满足准入（VC 主持人，或 admin 名单 enabled 且当前在会的 supervisor）才建会。需要 `vc:meeting.meetingevent:read`，旧 token 缺 scope 返回 `authorization_required`（intent=`instant:<会议号>`）。即时会议绑定 `event_calendar_id=adhoc`、`event=<vc_meeting_id>`、`meeting_instance_key="{meeting_no}|adhoc/{vc_meeting_id}|{vc_start_unix}"`，材料为空；§2 响应新增 `meeting_kind: calendar|instant`；新增错误码 `not_in_meeting`。见 [REQUIREMENTS v0.6](../REQUIREMENTS.md) / [STATE_MACHINES v2.2](../STATE_MACHINES.md)。
@@ -458,7 +459,7 @@ v1 中「revoked 终态再申请 → 409」作废（已定 2026-11-16）；旧 `
 
 ## 10. 版本
 
-API v1（响应体保留 `"api": 1` 字段位，首版不强制）；v1.1 NSDP 门；v1.2 GUI 面（§8）；v1.3 运维面（§9）；v1.4 §9.1 身份目录与订阅列表（依赖 CONTRACT_AUTH v1.3）；**v2.0（2026-11-16）状态机 v2**：phase 更名/新增 `paused`、实例唯一建会、单人单占位、订阅新状态与重申/撤回、§9.3/§9.4 supervisor 名单面、GUI §8.3 paused 展示；v2.1（2026-11-17）§9.4 bare login 优先按飞书 `user_id`（CONTRACT_AUTH v1.7）解析，email 兜底保留；**v2.2（2026-11-17）§9.5 运行时配置面：`idle_timeout_s` 运维可配（仅新会话生效）**（additive）；**v2.3（2026-11-18）§9.6 会话文字记录导出面：`GET /admin/sessions/{id}/transcript`（human STT final + LLM 回答，additive）**；**v2.4（2026-11-18）§2/§3.0 循环日程 occurrence 解析：RRULE 本地展开、同系列归并、实例 id `<uid>_<start>` 绑定（additive，响应结构不变）**；**v2.5（2026-11-18）§2 小C 邀请名单按场经 attendees 接口拉取（additive）**；**v2.6（2026-11-19）§2 邀请名单扩展为直接参与人 ∪ 受邀群组成员（chat_members 按场展开，additive）**；**v2.7（2026-11-19）§9.7 会话任务耗时导出面：`GET /admin/sessions/{id}/timings`（gateway 阶段 + advisor 衔接点，additive）**；**v2.8–v2.11（2026-11-20 ~ 2026-11-25）订阅展示/通知补充、NSDP 取数路径移除、实例唯一性改为仅约束未结束会话**；**v2.12（2026-11-29）§2 即时会议（无日历事件）兜底、`meeting_kind`、`not_in_meeting`（additive）**。不兼容变更递增版本号并同步 bot/advisor/gui/admin-site 侧实现、测试与 `integrations/` 用例；v2.0 为同仓整体切换（单机 `local-up` 一次拉起全部节点），无 v1/v2 双轨窗口。
+API v1（响应体保留 `"api": 1` 字段位，首版不强制）；v1.1 NSDP 门；v1.2 GUI 面（§8）；v1.3 运维面（§9）；v1.4 §9.1 身份目录与订阅列表（依赖 CONTRACT_AUTH v1.3）；**v2.0（2026-11-16）状态机 v2**：phase 更名/新增 `paused`、实例唯一建会、单人单占位、订阅新状态与重申/撤回、§9.3/§9.4 supervisor 名单面、GUI §8.3 paused 展示；v2.1（2026-11-17）§9.4 bare login 优先按飞书 `user_id`（CONTRACT_AUTH v1.7）解析，email 兜底保留；**v2.2（2026-11-17）§9.5 运行时配置面：`idle_timeout_s` 运维可配（仅新会话生效）**（additive）；**v2.3（2026-11-18）§9.6 会话文字记录导出面：`GET /admin/sessions/{id}/transcript`（human STT final + LLM 回答，additive）**；**v2.4（2026-11-18）§2/§3.0 循环日程 occurrence 解析：RRULE 本地展开、同系列归并、实例 id `<uid>_<start>` 绑定（additive，响应结构不变）**；**v2.5（2026-11-18）§2 小C 邀请名单按场经 attendees 接口拉取（additive）**；**v2.6（2026-11-19）§2 邀请名单扩展为直接参与人 ∪ 受邀群组成员（chat_members 按场展开，additive）**；**v2.7（2026-11-19）§9.7 会话任务耗时导出面：`GET /admin/sessions/{id}/timings`（gateway 阶段 + advisor 衔接点，additive）**；**v2.8–v2.11（2026-11-20 ~ 2026-11-25）订阅展示/通知补充、NSDP 取数路径移除、实例唯一性改为仅约束未结束会话**；**v2.12（2026-11-29）§2 即时会议（无日历事件）兜底、`meeting_kind`、`not_in_meeting`（additive）**；**v2.14（2026-12-04）§12 官网公开统计 `GET /public-stats`（additive）**。不兼容变更递增版本号并同步 bot/advisor/gui/admin-site 侧实现、测试与 `integrations/` 用例；v2.0 为同仓整体切换（单机 `local-up` 一次拉起全部节点），无 v1/v2 双轨窗口。
 
 
 ## 11. Bot 对话控制面（v2.13，2026-11-30）
@@ -482,3 +483,17 @@ Bot 独立直连模型，不走 inference gateway。以下内部 API 与既有�
 通知独立于原回答 outbox：`pending → sending → sent/uncertain`；明确拒收可从 sending 回 pending，至少 5 秒后重试。sending 超过 120 秒未落定则变 uncertain，不盲目重发。claim 采用条件更新，未成功 claim 的发送者不能投递。`sent` 后的来源卡片更新属于尽力展示，不影响通知事实。
 
 schema 14 迁移说明和 Bot 私有 context／卡片数据保留规则见 [BOT_DIALOGUE.md](../plans/BOT_DIALOGUE.md)。
+
+## 12. 官网公开统计（v2.14，2026-12-04）
+
+`GET /public-stats` 供官网服务器拉取，不接收参数、无需幂等键。应用层不做身份校验；生产 nginx 仅 `allow 10.114.64.190; deny all;`，其余来源 403。响应：
+
+```json
+{"schema":1,"generated_at":"2026-12-04T10:00:00Z","meetings":128,"minutes":6420,"suggestions":386}
+```
+
+- `meetings`：已结束且有实际音频的会话按 `meeting_instance_key` 去重；同场重开只算一场。
+- `minutes`：合格会话时长之和，单场上限 12 小时，向下取整为分钟。
+- `suggestions`：合格会话中 `kind='reply' AND channel='local'` 的 `COUNT(DISTINCT answer_uuid)`。
+- 排除已启用的 supervisor 账号；不返回 owner、会议号、标题、建议正文或凭据。
+- 官网服务器每 30 分钟拉取并原子写入 `stats/stats.json`；失败保留上一份。完整口径与回滚见 [PUBLIC_STATS](../plans/PUBLIC_STATS.md)。

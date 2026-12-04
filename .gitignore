@@ -19,6 +19,7 @@ config.*.yaml
 
 # 方案 C（现行）：运行数据与本地凭据
 /data/
+/official-site/stats/
 /scripts/local.env
 /scripts/prod.env
 /scripts/prompt-studio.env

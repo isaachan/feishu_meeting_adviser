@@ -53,6 +53,13 @@ server {
     listen 80;
     server_name $PUBLIC_HOST;
     access_log off;
+    location = /public-stats {
+        allow 10.114.64.190;
+        deny all;
+        proxy_pass http://127.0.0.1:8380;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+    }
     location = /oauth/callback { proxy_pass http://127.0.0.1:8381; }
     location = /oauth/admin/callback { proxy_pass http://127.0.0.1:8390/oauth/callback; }
     location = /nsdp/submit { proxy_pass http://127.0.0.1:8381; }

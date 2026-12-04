@@ -14,6 +14,7 @@ on:
       - "prompt-studio/**"
       - "shared/**"
       - "integrations/**"
+      - "scripts/**"
       - ".github/workflows/quality.yml"
   pull_request:
     paths:
@@ -28,6 +29,7 @@ on:
       - "prompt-studio/**"
       - "shared/**"
       - "integrations/**"
+      - "scripts/**"
       - ".github/workflows/quality.yml"
 
 permissions:
@@ -101,4 +103,5 @@ jobs:
       - run: python -m pip install -e ./shared -e './recorder[dev]' -e ./advisor -e ./bot -e ./auth -e ./stt-server -e ./llm-gateway -e ./gui -e './prompt-studio[dev]'
       - run: ruff check --config advisor/pyproject.toml integrations
       - run: python -m unittest discover -s integrations -v
+      - run: python -m unittest discover -s scripts -p 'test_*.py' -v
       - run: python -m unittest discover -s prompt-studio/tests -v

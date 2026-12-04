@@ -736,6 +736,76 @@ class AdminFaceTests(ApiBase):
         self.assertEqual((status, body['error']['code']), (404, 'not_found'))
 
 
+class PublicStatsTests(ApiBase):
+    START = 1_700_000_000.0
+
+    def create(self, *, owner='ou_A', meeting_no='111111111', event_id='evt_stats',
+               start=None):
+        session, _ = self.store.create_session(
+            owner_open_id=owner, meeting_no=meeting_no, title='统计测试',
+            event_calendar_id='cal_stats', event_id=event_id,
+            now=self.START if start is None else start)
+        return session['session_id']
+
+    def finish(self, session_id, *, start=None, duration=3600, audio=True):
+        begin = self.START if start is None else start
+        if audio:
+            self.store.record_audio_at(session_id, now=begin + 1)
+        self.store.set_phase(session_id, 'draining', now=begin + duration)
+        self.store.set_phase(session_id, 'ended', now=begin + duration)
+
+    def reply(self, session_id, answer_uuid, *, start=None):
+        with self.store.unit_of_work() as tx:
+            tx.outbox.save_reply(
+                message_uuid=answer_uuid, session_id=session_id,
+                content='建议', evidence='{}', generation=1,
+                created_ns=int((self.START if start is None else start) * 1e9),
+                context_version=None, recipients=('ou_A', 'ou_B'),
+                now=self.START if start is None else start)
+
+    def test_aggregates_dedupe_instances_and_exclude_supervisors_and_silent(self):
+        first = self.create()
+        self.finish(first, duration=3600)
+        reopened = self.create()  # same meeting instance, new session
+        self.finish(reopened, duration=900)
+        silent = self.create(meeting_no='222222222', event_id='evt_silent')
+        self.finish(silent, duration=600, audio=False)
+        self.store.put_supervisor_grant('ou_C', open_id='ou_C', enabled=True,
+                                        now=self.START)
+        supervised = self.create(owner='ou_C', meeting_no='333333333',
+                                 event_id='evt_supervisor')
+        self.finish(supervised, duration=1200)
+        self.reply(first, 'answer-1')
+        self.reply(first, 'answer-2')
+        self.reply(reopened, 'answer-3')
+        self.reply(silent, 'answer-4')
+        self.reply(supervised, 'answer-5')
+
+        status, body = self.get('/public-stats')
+        self.assertEqual(status, 200)
+        self.assertEqual(set(body), {'schema', 'generated_at', 'meetings',
+                                     'minutes', 'suggestions'})
+        self.assertEqual(body['schema'], 1)
+        self.assertTrue(body['generated_at'].endswith('Z'))
+        self.assertEqual(body['meetings'], 1)
+        self.assertEqual(body['minutes'], 75)  # (3600 + 900) / 60
+        self.assertEqual(body['suggestions'], 3)
+
+    def test_duration_caps_at_twelve_hours_and_null_supervisor_open_id_is_ignored(self):
+        session = self.create(meeting_no='444444444', event_id='evt_long')
+        self.finish(session, duration=13 * 3600)
+        self.store.put_supervisor_grant('unresolved', open_id=None, enabled=True,
+                                        now=self.START)
+        _, body = self.get('/public-stats')
+        self.assertEqual(body['meetings'], 1)
+        self.assertEqual(body['minutes'], 12 * 60)
+
+    def test_empty_database_returns_zeroes(self):
+        _, body = self.get('/public-stats')
+        self.assertEqual((body['meetings'], body['minutes'], body['suggestions']),
+                         (0, 0, 0))
+
+
 class SubscriptionApiTests(ApiBase):
     def created(self):
         _, body = self.join()

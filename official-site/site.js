@@ -48,6 +48,41 @@ next.addEventListener('click', () => {
   renderDemo();
 });
 
+const statFields = [
+  ['meetings', 'stat-meetings'],
+  ['minutes', 'stat-minutes'],
+  ['suggestions', 'stat-suggestions'],
+];
+
+function renderStats(data) {
+  if (data.schema !== 1) return false;
+  const valid = statFields.every(([key]) => Number.isInteger(data[key]) && data[key] >= 0);
+  if (!valid || typeof data.generated_at !== 'string') return false;
+  statFields.forEach(([key, id]) => {
+    byId(id).textContent = new Intl.NumberFormat('zh-CN').format(data[key]);
+  });
+  const generated = new Date(data.generated_at);
+  if (!Number.isNaN(generated.getTime())) {
+    const label = new Intl.DateTimeFormat('zh-CN', {
+      month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
+    }).format(generated);
+    byId('stats-as-of').textContent = `数据截至 ${label}`;
+  }
+  return true;
+}
+
+async function loadStats() {
+  try {
+    const response = await fetch('./stats/stats.json', { cache: 'no-store' });
+    if (!response.ok) return;
+    renderStats(await response.json());
+  } catch {
+    // Keep the em dashes and the "暂未公开" label.
+  }
+}
+
+loadStats();
+
 const navLinks = [...document.querySelectorAll('.navlinks a')];
 const navSections = navLinks.map((link) => byId(link.hash.slice(1)));
 const header = document.querySelector('.top');

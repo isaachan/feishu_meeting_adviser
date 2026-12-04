@@ -517,6 +517,48 @@ class SessionStore:
         return self.sessions.list_all(limit)
 
     @_locked
+    def public_stats(self):
+        """Aggregate-only counters for the public site (no PII).
+
+        A meeting counts once per meeting instance and only after its advisor
+        session ended with accepted audio. Duration is the sum of each ended
+        session, capped at 12 hours; suggestions count produced replies, not
+        per-recipient IM deliveries.
+        """
+        try:
+            row = self._db.execute(
+                '''WITH eligible AS (
+                       SELECT s.session_id, s.meeting_instance_key,
+                              s.started_at, s.ended_ns
+                       FROM sessions AS s
+                       WHERE s.phase='ended' AND s.ended_ns IS NOT NULL
+                         AND s.last_audio_at > s.started_at
+                         AND NOT EXISTS (
+                             SELECT 1 FROM supervisor_grants AS g
+                             WHERE g.enabled=1 AND g.open_id=s.owner_open_id)
+                   ),
+                   summary AS (
+                       SELECT COUNT(DISTINCT meeting_instance_key) AS meetings,
+                              COALESCE(SUM(MIN(43200.0,
+                                  MAX(0.0, ended_ns / 1000000000.0 - started_at))), 0.0)
+                                  AS seconds
+                       FROM eligible
+                   ),
+                   suggestions AS (
+                       SELECT COUNT(DISTINCT o.answer_uuid) AS suggestions
+                       FROM outbox AS o
+                       JOIN eligible AS e ON e.session_id=o.session_id
+                       WHERE o.kind='reply' AND o.channel='local'
+                   )
+                   SELECT summary.meetings, summary.seconds, suggestions.suggestions
+                   FROM summary, suggestions''').fetchone()
+        except sqlite3.Error:
+            raise StorageError('local database operation failed; check space and permissions') from None
+        return {'meetings': int(row['meetings']),
+                'seconds': float(row['seconds']),
+                'suggestions': int(row['suggestions'])}
+
+    @_locked
     def find_active_session(self, owner_open_id, meeting_no, *,
                             phases=('running', 'paused')):
         """Reuse shortcut: the owner's newest non-ended session for a meeting."""

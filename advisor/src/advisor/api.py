@@ -4,6 +4,7 @@ Ports (auth client, calendar validator) are injected; the calendar validator
 interface returns the binding + title + description on success and raises
 CalendarError(code) for the four S1 rejection paths.
 """
+from datetime import datetime, timezone
 import json
 import logging
 import secrets
@@ -426,6 +427,17 @@ class AdvisorApi:
                               'title': s['title'], 'phase': s['phase'],
                               'instance_key': s['meeting_instance_key'],
                               'started_at': s['started_at']} for s in sessions]}
+
+    def public_stats(self):
+        """Public aggregate counters; the values carry no owner or meeting data."""
+        stats = self.store.public_stats()
+        generated_at = datetime.fromtimestamp(
+            self.clock(), tz=timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z')
+        return {'schema': 1,
+                'generated_at': generated_at,
+                'meetings': stats['meetings'],
+                'minutes': int(stats['seconds'] // 60),
+                'suggestions': stats['suggestions']}
 
     def session_status(self, session_id):
         try:
@@ -949,6 +961,8 @@ def build_api_server(api: AdvisorApi, host='127.0.0.1', port=8380):
                 self._run(lambda: (api.list_meetings(owner), False))
             elif parsed.path == '/sessions':
                 self._run(lambda: (api.list_sessions(query.get('owner_open_id', [None])[0]), False))
+            elif parsed.path == '/public-stats':
+                self._run(lambda: (api.public_stats(), False))
             elif parsed.path == '/admin/sessions':
                 self._run(lambda: (api.admin_sessions(), False))
             elif parsed.path == '/admin/supervisors':
