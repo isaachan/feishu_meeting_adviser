@@ -26,7 +26,7 @@ LOGIN_POLL_INTERVAL_MS = 2500
 SESSION_POLL_INTERVAL_MS = 10_000
 SESSION_POLL_CAPTURING_MS = 5_000
 CAPTURE_STATS_INTERVAL_MS = 1_000
-LOGIN_WINDOW_SIZE = (380, 340)
+LOGIN_WINDOW_SIZE = (380, 220)
 MONITOR_WINDOW_SIZE = (120, 120)
 
 
@@ -90,7 +90,7 @@ class Controller(QObject):
         self._enter('settings')
 
     def do_save_server(self, url):
-        """保存服务器地址：换址清除设备凭据并重新扫码；同址直接回列表。"""
+        """保存服务器地址：换址清除设备凭据并重新登录；同址直接回列表。"""
         previous = self.server_url
         value = config_mod.normalize_server_url(url)
         if self.capturing:
@@ -118,11 +118,11 @@ class Controller(QObject):
         try:
             start = self.flow.begin()
         except (ApiError, NetworkError) as exc:
-            # 服务器不可达等启动期失败：进登录页给状态与「刷新二维码」重试，
+            # 服务器不可达等启动期失败：进登录页给状态与「刷新登录链接」重试，
             # 不让 do_boot 在事件循环启动前崩溃。
             LOG.warning('login start failed: %s', exc)
             self._enter('login')
-            self.login_status.emit('暂时连不上服务器，请检查网络后点「刷新二维码」重试')
+            self.login_status.emit('暂时连不上服务器，请检查网络后点「刷新登录链接」重试')
             return None
         self._enter('login')
         self.login_started.emit(start)
@@ -133,12 +133,12 @@ class Controller(QObject):
             return None
         event = self.flow.tick()
         if event['state'] == 'awaiting_scan':
-            self.login_status.emit('等待扫码…')
+            self.login_status.emit('等待授权…')
         elif event['state'] == 'unavailable':
             self.login_status.emit('暂时连不上服务器，重试中…')
         elif event['state'] == 'expired':
-            self._start_login()  # regenerate the QR automatically
-            self.login_status.emit('二维码已过期，已自动换新，请重新扫码')
+            self._start_login()  # refresh the login link automatically
+            self.login_status.emit('登录链接已过期，已自动换新，请重新打开链接')
         elif event['state'] == 'completed':
             LOG.info('login completed')
             config_mod.save_device_token(self.store, event['device_token'])
@@ -353,8 +353,7 @@ class MainWindow(QMainWindow):
 
         controller.page_changed.connect(self._on_page_changed)
         controller.login_started.connect(
-            lambda start: self.login_page.show_login(start['login_url'],
-                                                     start['device_code']))
+            lambda start: self.login_page.show_login(start['login_url']))
         controller.login_status.connect(self.login_page.set_status)
         controller.sessions_updated.connect(self.dashboard_page.update_sessions)
         controller.offline_changed.connect(self.dashboard_page.set_offline)
@@ -505,8 +504,8 @@ class MainWindow(QMainWindow):
             self.resize(*LOGIN_WINDOW_SIZE)
         else:
             self.stack.setCurrentWidget(self.dashboard_page)
-            # The login page's QR keeps the stack wide; detach it while the
-            # compact monitor is showing so the window can wrap the orb.
+            # The login page keeps the stack wide; detach it while the compact
+            # monitor is showing so the window can wrap the orb.
             if self.stack.indexOf(self.login_page) >= 0:
                 self.stack.removeWidget(self.login_page)
             self.setMinimumSize(0, 0)

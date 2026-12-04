@@ -48,7 +48,7 @@ if ! "$VENV/bin/python" -c "from python_socks.async_.asyncio import Proxy" >/dev
   echo "[setup] 更新 bot 代理依赖 …"
   "$VENV/bin/pip" install --timeout 60 --retries 2 -e "$ROOT/bot"
 fi
-# GUI 客户端（含 PySide6/segno，体积较大，首次安装慢）。
+# GUI 客户端（含 PySide6，体积较大，首次安装慢）。
 # 注意：仅检查 editable marker 不够——若曾为跑单测装过不带 [ui] 的 gui，
 # marker 已存在但缺 PySide6，需一并检测。
 if ! ls "$VENV/lib/"*"/site-packages/__editable__.gui"*-*.pth >/dev/null 2>&1 \

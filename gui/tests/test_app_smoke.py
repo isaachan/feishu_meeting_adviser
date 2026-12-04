@@ -8,7 +8,6 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 try:
     import PySide6  # noqa: F401
-    import segno  # noqa: F401
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import (QApplication, QLabel, QMessageBox,
                                    QPushButton)
@@ -21,10 +20,10 @@ from gui.api import ApiError, NetworkError
 
 if PYSIDE_READY:
     from gui.app import Controller, MainWindow
-    from gui.ui.pages import DashboardPage, LoginPage, StatusOrb, qr_pixmap
+    from gui.ui.pages import DashboardPage, LoginPage, StatusOrb
 
 
-@unittest.skipUnless(PYSIDE_READY, 'PySide6/segno not installed')
+@unittest.skipUnless(PYSIDE_READY, 'PySide6 not installed')
 class AppSmokeTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -59,7 +58,7 @@ class AppSmokeTests(unittest.TestCase):
         self.controller.do_boot()
         self.assertEqual(self.controller.state, 'login')
         self.assertIsInstance(self.window.stack.currentWidget(), LoginPage)
-        self.assertFalse(self.window.login_page.qr_label.pixmap().isNull())
+        self.assertIn('https://accounts.feishu.cn/', self.window.login_page.link_label.text())
         self.window.tray.settings_action.trigger()
         self.assertTrue(self.window.settings_dialog.isVisible())
         self.assertIsInstance(self.window.stack.currentWidget(), LoginPage)
@@ -72,15 +71,10 @@ class AppSmokeTests(unittest.TestCase):
         self.assertEqual(self.controller.state, 'login')
         self.assertIsInstance(self.window.stack.currentWidget(), LoginPage)
         self.assertIn('重试', self.window.login_page.status_label.text())
-        self.assertTrue(self.window.login_page.qr_label.pixmap().isNull())
+        self.assertNotIn('https://accounts.feishu.cn/', self.window.login_page.link_label.text())
         self.client.start_error = None
-        self.controller.do_start_login()  # 「刷新二维码」恢复
-        self.assertFalse(self.window.login_page.qr_label.pixmap().isNull())
-
-    def test_qr_fits_compact_window(self):
-        pixmap = qr_pixmap('https://accounts.feishu.cn/open-apis/authen/v1/authorize?x=1')
-        self.assertLessEqual(max(pixmap.width(), pixmap.height()), 260)
-        self.assertGreater(pixmap.width(), 100)
+        self.controller.do_start_login()  # 「刷新登录链接」恢复
+        self.assertIn('https://accounts.feishu.cn/', self.window.login_page.link_label.text())
 
     def test_login_completion_and_token_expiry(self):
         self.controller.do_boot()

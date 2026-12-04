@@ -1,8 +1,6 @@
 """Compact Qt views for login, settings, and the single-session monitor."""
-import io
-
 from PySide6.QtCore import QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QPainter, QPen, QPixmap
+from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (QCheckBox, QDialog, QHBoxLayout, QLabel,
                                QLineEdit, QPushButton, QVBoxLayout, QWidget)
 
@@ -17,20 +15,6 @@ BASE_STYLE = '''
                   background: #fff; padding: 6px 12px; }
     QPushButton:disabled { color: #9ca6b2; background: #f3f5f7; }
 '''
-
-
-def qr_pixmap(url, *, scale=12, max_size=260):
-    """Render a QR pixmap that fits the compact login window."""
-    import segno
-    buffer = io.BytesIO()
-    segno.make(url, error='m').save(buffer, kind='png', scale=scale, border=2)
-    pixmap = QPixmap()
-    pixmap.loadFromData(buffer.getvalue())
-    if pixmap.width() > max_size or pixmap.height() > max_size:
-        pixmap = pixmap.scaled(max_size, max_size,
-                               Qt.AspectRatioMode.KeepAspectRatio,
-                               Qt.TransformationMode.SmoothTransformation)
-    return pixmap
 
 
 class SettingsPage(QWidget):
@@ -93,31 +77,31 @@ class LoginPage(QWidget):
         self.setStyleSheet(BASE_STYLE)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 20, 24, 20)
-        heading = QLabel('用飞书扫码登录')
+        layout.setSpacing(16)
+        heading = QLabel('用飞书登录')
         heading.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(heading)
-        self.qr_label = QLabel('正在生成二维码…')
-        self.qr_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        layout.addWidget(self.qr_label)
-        self.link_label = QLabel('')
+        self.link_label = QLabel('正在获取登录链接…')
         self.link_label.setOpenExternalLinks(True)
+        self.link_label.setTextFormat(Qt.TextFormat.RichText)
+        self.link_label.setWordWrap(True)
         self.link_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(self.link_label)
-        self.status_label = QLabel('等待扫码…')
+        self.status_label = QLabel('等待授权…')
         self.status_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(self.status_label)
         buttons = QHBoxLayout()
         buttons.addStretch(1)
-        refresh = QPushButton('刷新二维码')
+        refresh = QPushButton('刷新登录链接')
         refresh.clicked.connect(self.regenerate.emit)
         buttons.addWidget(refresh)
         buttons.addStretch(1)
         layout.addLayout(buttons)
 
-    def show_login(self, login_url, device_code):
-        self.qr_label.setPixmap(qr_pixmap(login_url))
-        self.link_label.setText(f'<a href="{login_url}">无法扫码？在浏览器中打开</a>')
-        self.set_status('等待扫码…')
+    def show_login(self, login_url):
+        self.link_label.setText(
+            f'<a href="{login_url}">点击此处在浏览器中登录飞书</a>')
+        self.set_status('等待授权…')
 
     def set_status(self, text):
         self.status_label.setText(text)

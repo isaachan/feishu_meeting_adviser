@@ -2,7 +2,7 @@
 
 States: begin() -> awaiting_scan; tick() returns one of
   awaiting_scan | completed (terminal, carries device_token+user)
-  | expired (terminal: regenerate the QR) | unavailable (transient: keep ticking).
+  | expired (terminal: refresh the login link) | unavailable (transient: keep ticking).
 """
 from .api import ApiError, NetworkError
 
@@ -20,7 +20,7 @@ class LoginFlow:
         return self._device_code is not None
 
     def begin(self):
-        """Request a fresh QR login; returns {login_url, device_code, expires_at}."""
+        """Request a fresh link login; returns {login_url, device_code, expires_at}."""
         result = self.client.login_start()
         device_code = result.get('device_code')
         if not isinstance(device_code, str) or not device_code:
