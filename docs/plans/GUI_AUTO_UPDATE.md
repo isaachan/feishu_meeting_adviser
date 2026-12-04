@@ -1,6 +1,6 @@
 # GUI 自动版本检查与升级：方案
 
-状态：2026-12-04 立项，方案已对齐，**未实施**；2026-12-04 按评审意见修订（§3 #9–#10、§4.2–§4.4、§5、§6、§7.2、§8）。对应待办 [TODO.md](../../TODO.md) T25，任务拆解见 §5。上游设计：[gui/DESIGN.md](../../gui/DESIGN.md) §7（运行与分发形态）、[CONTRACT_ADVISOR_API.md](../contracts/CONTRACT_ADVISOR_API.md) §8（GUI 面）。
+状态：2026-12-04 立项，方案已对齐，**未实施**；2026-12-04 按评审意见修订（§3 #9–#10、§4.2–§4.4、§5、§6、§7.2、§8），同日二次评审修订（契约版本号、Windows 交接失败回滚、CI 强制签名）。对应待办 [TODO.md](../../TODO.md) T25，任务拆解见 §5。上游设计：[gui/DESIGN.md](../../gui/DESIGN.md) §7（运行与分发形态）、[CONTRACT_ADVISOR_API.md](../contracts/CONTRACT_ADVISOR_API.md) §8（GUI 面）。
 
 ## 1. 背景与现状
 
@@ -47,8 +47,9 @@ GUI 客户端（PySide6 + PyInstaller）目前靠 GitHub Releases 手动分发�
 | 6 | 无法原地替换 | 下载后打开所在目录，并给出手动替换说明 | 安装目录只读、App Translocation 等场景无法自动完成 |
 | 7 | macOS TCC | 构建时用稳定的自签证书 codesign（非 Apple 证书、不公证） | 升级后授权保留；Gatekeeper 行为不变 |
 | 8 | 检查时机与「稍后」 | 启动 + 每 4 小时 + 手动；「稍后」= 同一版本下次启动再提醒，强制不受其影响 | — |
-| 9 | 更新交接与退出 | 安装器只负责交接，不负责退出；`commit()` 只在应用唯一的 `app.quit()` 调用点 `_close_and_quit()` 执行 | `_request_quit()` 在采集中返回 `False` 并异步停采集，紧跟交接会在采集未停时启动新实例 |
+| 9 | 更新交接与退出 | 安装器只负责交接，不负责退出；`commit()` 只在应用唯一的 `app.quit()` 调用点 `_close_and_quit()` 执行；任一步失败先回滚到交接前的文件状态 | `_request_quit()` 在采集中返回 `False` 并异步停采集，紧跟交接会在采集未停时启动新实例；Windows 两步改名之间失败会让运行路径上没有 exe |
 | 10 | 426 的服务端日志 | 版本门内自行回复，不经通用错误日志；按 `client_version` 去重，首次 WARNING、之后 DEBUG | 通用 `ApiError` 路径对每个错误打 WARNING；v0.1.5 收到 426 后仍每 5–10 秒轮询且无法自停 |
+| 11 | CI 签名 | CI 构建带 `--require-signing`，缺 Secret 直接失败；本地无 identity 可跳过 | 漏配一次 Secret 就发出 cdhash 签名的版本，升级后 TCC 全丢且没有报错 |
 
 版本规则（版本串统一为 `X.Y.Z`）：`当前 < min_supported` → 强制；`min_supported ≤ 当前 < version` → 推荐；`当前 ≥ version` → 无更新。
 
@@ -97,7 +98,7 @@ min_supported = "0.1.6"
 
 ### 4.2 服务端强制（advisor 版本门）
 
-契约 `CONTRACT_ADVISOR_API` §8 升到 v2.14，属 additive：
+契约 `CONTRACT_ADVISOR_API` §8 升一个次版本号，属 additive。版本号取实现时的下一个可用号，不在方案里写死：落笔时契约已是 v2.14（§12 官网公开统计），所以届时至少是 v2.15。变更内容：
 
 - 所有 `/gui/*` 请求携带 `X-Client-Version: X.Y.Z`。
 - 新增 `426 upgrade_required`，错误体沿用通用格式并附 `min_supported`：
@@ -148,24 +149,30 @@ min_supported = "0.1.6"
 - **应用更新**：安装器不负责退出，退出只由应用负责。
   - `prepare(archive)` 在下载校验通过后、进入 `ready` 之前执行：可原地性检查、暂存文件、生成 helper。失败当场转手动兜底，应用照常运行。
   - 「重启以完成更新」按钮置 `_apply_pending` 标志后调用 `_request_quit()`。返回 `True`（未采集中）时直接调用 `_close_and_quit()`。采集中它会弹确认框：用户同意则返回 `False` 并异步停采集，由 `_poll_quit` 走到 `_close_and_quit()`；用户拒绝同样返回 `False`。所以返回 `False` 后要看 `_quit_pending`：为真表示已确认、等待采集停完，标志保留；为假表示用户取消，清掉标志。
-  - `_close_and_quit()`（`app.py:474`，唯一的 `app.quit()` 调用点）在 `quit` 之前执行 `commit()`。`commit()` 抛错则清掉标志、不退出，转手动兜底。`_poll_quit` 的 6 秒上限到时会照常退出，交接也照常进行。
+  - `_close_and_quit()`（`app.py:474`，唯一的 `app.quit()` 调用点）在 `quit` 之前执行 `commit()`。`commit()` 抛错则清掉标志、不退出，转手动兜底；安装器保证抛错前已把文件恢复到交接前的状态（见 §4.4）。`_poll_quit` 的 6 秒上限到时会照常退出，交接也照常进行。
   - 空闲时关窗不带标志，不会触发更新。
 
 ### 4.4 客户端：替换安装器
 
-公共接口 `platforms.installer()`：`prepare(archive)` 与 `commit()`。安装器只负责交接，不负责退出，退出由应用的 `_close_and_quit()` 完成（见 §4.3）。两个平台共用一条规则：新版本落到当前运行文件的路径和名字，与下载资产名无关；资产名只用于下载缓存。
+公共接口 `platforms.installer()`：`prepare(archive)` 与 `commit()`。安装器只负责交接，不负责退出，退出由应用的 `_close_and_quit()` 完成（见 §4.3）。两个平台共用一条规则：新版本落到当前运行文件的路径和名字，与下载资产名无关；资产名只用于下载缓存。两个平台共用另一条规则：`commit()` 任一步失败，先把文件恢复到交接前的状态再抛错，保证应用不退出时仍能正常运行、下次也能正常启动。
 
 macOS（onedir `.app` 不能在运行中替换：Qt 插件与 `.so` 懒加载会崩）：
 
 - 由 `sys.executable` 定位当前 `.app`。
 - 不能原地的情形：非 frozen；路径落在 App Translocation 的随机目录下，或 bundle 带 quarantine 属性；安装目录不可写。
-- `prepare()` 生成 helper 脚本并写到临时目录。`commit()` 以脱离方式启动它（`start_new_session=True`）：等当前 PID 退出（上限 60 秒）→ 旧 `.app` 改名 `<目录名>.bak` → `ditto -x -k` 解压到安装目录，并把解出的 bundle 改成当前的目录名 → 成功删 `.bak`，失败把 `.bak` 移回 → `open` 新 `.app` 路径。helper 输出追加到 `gui.log`。
+- `prepare()` 生成 helper 脚本并写到临时目录。`commit()` 以脱离方式启动它（`start_new_session=True`）：等当前 PID 退出（上限 60 秒）→ 旧 `.app` 改名 `<目录名>.bak` → `ditto -x -k` 解压到安装目录，并把解出的 bundle 改成当前的目录名 → 成功删 `.bak` 并 `open` 新 `.app` 路径。任一步失败则回滚：先删掉解出的半成品 bundle，再把 `.bak` 移回原目录名，然后 `open` 恢复后的 `.app`。helper 输出追加到 `gui.log`。
 
 Windows（onefile exe 运行中可改名、不可覆盖）：
 
 - 命名：当前运行文件即 `sys.executable`（onefile 下是外层 exe，不是解压目录里的副本）。用户可能保留资产名 `MeetingAdvisor-windows-x64-v0.1.5.exe`，也可能改过名。暂存文件由它派生：`<当前文件名>.new`、`<当前文件名>.old`，同目录。
 - `prepare()`：把下载的 exe 复制为 `<当前文件名>.new`。
-- `commit()`：当前 exe 改名 `.old`（已存在则先删）→ `.new` 改回当前文件名 → `Popen` 启动新 exe → 返回，由应用退出。
+- `commit()` 分三步：① 当前 exe 改名 `.old`（已存在则先删）；② `.new` 改回当前文件名；③ `Popen` 启动新 exe。三步都成功后返回，由应用退出。
+- 失败处理按步分开，保证失败后原路径上仍有可启动的 exe：
+  - ① 失败：什么都没变。删掉 `.new`，报错并转手动兜底，应用照常运行。
+  - ② 失败：此时运行路径上没有 exe，必须回滚。把 `.old` 改回当前文件名，`.new` 保留供排查，报错并转手动兜底，应用照常运行。若回滚本身也失败，不退出，弹模态错误框给出两个确切路径让用户手动改回；此时进程仍从改名后的 `.old` 运行，用户还有机会修复。
+  - ③ 失败：磁盘状态已经正确，当前路径就是新版本。不回滚，提示「重启后生效」，`.old` 留到下次启动清理。
+
+  ② 并不罕见：Defender 若在 `prepare()` 之后隔离了 `.new`，改名就会失败。
 - 清理（`launcher.py`，仅 frozen + Windows 生效）：启动时若存在 `.new` 一律删除，那是上次中途失败的残留；若存在 `.old` 则删除并最多重试 15 秒，因为 onefile 的外层 bootloader 在子进程退出后还要清理临时目录，期间 `.old` 仍被占用。
 - 目录不可写走手动兜底。
 
@@ -180,8 +187,9 @@ TCC（Transparency, Consent, and Control）是 macOS 的隐私权限系统。会
 做法：
 
 - `gui/macos/build.sh` 给 PyInstaller 加 `--osx-bundle-identifier`（固定值，实施时确定并写入 DESIGN）。
-- 在 PyInstaller 与 PlistBuddy 修改之后执行 `codesign --force --deep --sign "$MACOS_SIGNING_IDENTITY"`，再 `codesign --verify --deep --strict`。未设置 identity 时跳过，本地无证书也能构建。
-- workflow 的 macOS job 从 Secrets 导入 p12 到临时 keychain，构建后清理。
+- 在 PyInstaller 与 PlistBuddy 修改之后执行 `codesign --force --deep --sign "$MACOS_SIGNING_IDENTITY"`，再 `codesign --verify --deep --strict`。
+- `build.sh` 增加显式参数 `--require-signing`。不带该参数且未设置 identity 时跳过签名并打一行醒目日志，本地无证书也能构建；带该参数时未设置 identity 直接构建失败。带该参数时签名后多做一步断言：`codesign -dvv` 的输出必须含 `Authority=`。ad-hoc 签名没有这一行，即使 identity 被误配成 `-` 也过不了。
+- `gui-release.yml` 的 macOS job 从 Secrets 导入 p12 到临时 keychain，构建后清理，并传 `--require-signing`：漏配 Secret 时发版直接失败，不会悄悄发出 cdhash 签名的版本。`gui-macos-build.yml`（手动触发的构建）也传该参数：它的产物会被装到真机上验收，用 ad-hoc 包覆盖自签名包会触发一次重新授权，干扰 TCC 的验收结论。
 - 新增 `gui/macos/make-signing-cert.sh`：用 openssl 生成自签代码签名证书并导出 p12，产物放仓库外。Secrets 名称：`MACOS_SIGNING_P12_BASE64`、`MACOS_SIGNING_PASSWORD`、`MACOS_SIGNING_IDENTITY`（仓库当前没有任何 Secret）。
 
 代价与边界：自签证书不是 Apple 签发的，不公证，Gatekeeper 行为与现在相同（右键打开）。从 ad-hoc 的 0.1.5 切到自签名版本时身份变一次，需重新授权屏幕录制和麦克风各一次，之后稳定。`codesign --deep` 与 PyInstaller 内嵌框架的兼容性以真机结果为准，有问题改为由内向外逐层签名。
@@ -197,7 +205,7 @@ TCC（Transparency, Consent, and Control）是 macOS 的隐私权限系统。会
 | A1 | `latest.json` 清单 | `release` job 按 §4.1 生成并上传 | `releases/latest/download/latest.json` 匿名可下载，sha256 与资产一致 |
 | A2 | 策略与校验 | `gui/pyproject.toml` 加 `[tool.gui.release] min_supported`；`check` job 校验格式与 `min_supported ≤ version`，通过后作为 output 传给 `release` job | `min_supported > version` 时 workflow 失败并写明原因 |
 | A3 | 运行时版本 | 恢复 `011e837`：两端构建加 `--copy-metadata gui`，`gui/src/gui/__init__.py` 恢复 `__version__`（开发态直读 `pyproject.toml`，否则 `importlib.metadata.version('gui')`） | 冻结包内能取到正确版本 |
-| A4 | macOS 自签名 | 按 §4.5 | 连续两个构建的 `codesign -d -r-` designated requirement 相同 |
+| A4 | macOS 自签名 | 按 §4.5；`build.sh` 增加 `--require-signing`，`gui-release.yml` 与 `gui-macos-build.yml` 传该参数 | 连续两个构建的 `codesign -d -r-` designated requirement 相同；发布物 `codesign -dvv` 含 `Authority=`；CI 缺 Secret 时构建失败 |
 
 **B · 客户端核心**（headless，可单测）
 
@@ -206,7 +214,7 @@ TCC（Transparency, Consent, and Control）是 macOS 的隐私权限系统。会
 | B1 | `gui/src/gui/version.py` | `parse()` 只接受 `X.Y.Z` 与比较；解析失败按无法比较处理 |
 | B2 | `gui/src/gui/update_client.py` | `fetch_manifest()` 拉清单并校验字段，按 `sys.platform` + `platform.machine()` 选本平台资产（没有则视为无更新）；`download()` 按 §4.3 |
 | B3 | `gui/src/gui/update.py` | 状态机与决策函数；缓存目录 `platforms.update_root()`；`config.py` 增加「已推迟的版本号」键；更新器专属线程，不经 `run_async`，结果经 queued 信号回 UI 线程 |
-| B4 | `gui/src/gui/platforms/` 替换安装器 | 按 §4.4 实现 macos / windows / generic 三个模块的 `prepare()` / `commit()`，含 `launcher.py` 的启动清理 |
+| B4 | `gui/src/gui/platforms/` 替换安装器 | 按 §4.4 实现 macos / windows / generic 三个模块的 `prepare()` / `commit()`（含失败回滚），含 `launcher.py` 的启动清理 |
 
 **C · 客户端 UI**
 
@@ -222,7 +230,7 @@ TCC（Transparency, Consent, and Control）是 macOS 的隐私权限系统。会
 
 | # | 任务 | 要点 |
 |---|---|---|
-| D1 | 契约 `CONTRACT_ADVISOR_API` §8 → v2.14 | 请求头、426 与错误体、规则、来源、作用范围；§8.5 风险表加「版本头为客户端自报，对内部受信客户端有效，不防篡改」；§10 版本记录追加 |
+| D1 | 契约 `CONTRACT_ADVISOR_API` §8 升一个次版本号 | 请求头、426 与错误体、规则、来源、作用范围；§8.5 风险表加「版本头为客户端自报，对内部受信客户端有效，不防篡改」；文件头的版本说明与 §10 版本记录都按实现时的最新号递增（落笔时为 v2.14，至少取 v2.15） |
 | D2 | `advisor/src/advisor/__main__.py`、`api.py` | `serve` 增加 `--gui-policy`；分发 `/gui/*` 四个端点前统一校验，426 在版本门内回复并按 `client_version` 去重记录（§4.2）；启动日志打印生效的 `min_supported` |
 | D3 | 接线 | `scripts/prod-run.sh`、`scripts/local-up.sh` 的 advisor 行追加 `--gui-policy`；`integrations/test_deploy_scripts.py` 受影响断言同步 |
 | D4 | 测试 | `advisor/tests/`：版本比较、无头、非法头、未配置不生效、文件缺失或格式非法时启动报错、四个 `/gui/*` 均返回 426 且错误体含 `min_supported`、非 `/gui/*` 不受影响、同一 `client_version` 连续 426 只产生一条 WARNING。`integrations/` 用 `TestBed(extra_advisor_args=[...])` 传一个 `min_supported` 很高的临时 policy 断言 426；现有 `test_gui_e2e.py` 不传 policy，保持通过 |
@@ -240,7 +248,7 @@ TCC（Transparency, Consent, and Control）是 macOS 的隐私权限系统。会
 | # | 任务 | 要点 |
 |---|---|---|
 | F1 | 单测 | 清单解析与决策矩阵、sha256 / size 不符、状态迁移、「稍后」、残留清理、请求头与 426 解析、`LoginFlow` 对 `upgrade_required` 的终态映射、采集结束时 pending 强制态的消费 |
-| F2 | 替换逻辑 | 临时目录 + 假 `.app` / 假 exe + 注入命令执行器，验证等待、备份、替换、回滚；Windows：改名后的运行文件升级后名字不变、`.new` / `.old` 由当前文件名派生、残留 `.new` 与 `.old` 的启动清理；改名序列放进 CI 全平台可测的纯函数 |
+| F2 | 替换逻辑 | 临时目录 + 假 `.app` / 假 exe + 注入命令执行器，验证等待、备份、替换、回滚；Windows：改名后的运行文件升级后名字不变、`.new` / `.old` 由当前文件名派生、残留 `.new` 与 `.old` 的启动清理、三步各注入一次失败并断言失败后原路径上仍有可启动的 exe（含回滚本身失败的分支）；macOS 回滚前清掉半成品 bundle；改名序列放进 CI 全平台可测的纯函数 |
 | F3 | Qt offscreen 冒烟 | 菜单项随状态变化、对话框按钮与信号、强制对话框不可关闭 |
 | F4 | 真机验收 | 见 §7.2 |
 | F5 | 回归 | `quality.yml` 的 gui / advisor 与 integration 作业全绿；按 release-tag skill 跑本地全量 |
@@ -268,7 +276,7 @@ TCC（Transparency, Consent, and Control）是 macOS 的隐私权限系统。会
 1. 网络：两台笔记本经系统代理能访问 `github.com` 与 release 资源 CDN，能下载 `latest.json`。
 2. TCC（选自签名的验证点）：自签名构建连发两版，升级后屏幕录制、麦克风授权保留；Keychain 里的 device_token 保留，不需重新登录。
 3. macOS：从「应用程序」安装的 `.app` 自动升级成功且不弹 Gatekeeper；从「下载」直接运行、`/Applications` 不可写时走手动兜底。
-4. Windows：自动升级成功、改名后的运行文件升级后名字不变、`.old` 被清理、Defender 不误报；目录不可写走手动兜底。
+4. Windows：自动升级成功、改名后的运行文件升级后名字不变、`.old` 被清理、Defender 不误报；目录不可写走手动兜底；模拟 `.new` 被隔离后第二次改名失败，原路径上的 exe 仍可启动。
 5. 强制：发布 `min_supported` 高于当前版本并部署服务端后，采集中不中断且不再发会话轮询，采集结束后直接进入强制对话框，不闪现 `listing`，无法再连接；断开 GitHub 时显示兜底链接。若此时仍有 v0.1.5 在线，advisor.log 中 426 的 WARNING 每个 `client_version` 至多一条。
 6. 登录期强制：客户端停在登录页时服务端开启强制，应进入强制对话框，`gui.log` 不出现重复的 `background task failed`。
 7. 异常：断网、坏包、下载中断后重启客户端可重试。
@@ -280,3 +288,4 @@ TCC（Transparency, Consent, and Control）是 macOS 的隐私权限系统。会
 - 版本 bump 必须是最后一个 commit，理由见 §5。
 - 反代需透传 `X-Client-Version` 与 426 状态码，部署时顺手验证。
 - Windows 的 `.old` 在新进程启动 15 秒内仍被占用时会残留，留到下次启动再清理。
+- 契约版本号在实现时取当时的下一个可用号，不要照抄方案里的数字。
