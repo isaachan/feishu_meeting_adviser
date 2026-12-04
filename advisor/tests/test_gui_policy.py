@@ -1,15 +1,8 @@
-"""GUI policy loading and comparison (D2)."""
+"""GUI policy parsing and comparison (D2)."""
 import unittest
-from pathlib import Path
-from tempfile import TemporaryDirectory
 
-from advisor.gui_policy import GuiPolicy, load_gui_policy, parse_version
-
-
-def write_policy(directory, text):
-    path = Path(directory) / 'pyproject.toml'
-    path.write_text(text, encoding='utf-8')
-    return path
+from advisor.gui_policy import (GuiPolicy, parse_gui_min_supported,
+                                parse_version)
 
 
 class ParseVersionTests(unittest.TestCase):
@@ -26,39 +19,21 @@ class ParseVersionTests(unittest.TestCase):
         self.assertIsNone(policy.check('0.1.6'))
 
 
-class LoadPolicyTests(unittest.TestCase):
-    def test_none_path_means_no_gate(self):
-        self.assertIsNone(load_gui_policy(None))
+class ParseConfigTests(unittest.TestCase):
+    def test_empty_means_no_gate(self):
+        self.assertIsNone(parse_gui_min_supported(None))
+        self.assertIsNone(parse_gui_min_supported(''))
+        self.assertIsNone(parse_gui_min_supported('   '))
 
     def test_reads_min_supported(self):
-        with TemporaryDirectory() as tmp:
-            path = write_policy(tmp, '[tool.gui.release]\n'
-                                     'min_supported = "0.1.6"\n')
-            policy = load_gui_policy(path)
+        policy = parse_gui_min_supported(' 0.1.6 ')
         self.assertIsNotNone(policy)
         self.assertEqual(policy.min_supported, '0.1.6')
 
-    def test_missing_section_means_no_gate(self):
-        with TemporaryDirectory() as tmp:
-            path = write_policy(tmp, '[project]\nname = "x"\n')
-            self.assertIsNone(load_gui_policy(path))
-
-    def test_empty_min_supported_means_no_gate(self):
-        with TemporaryDirectory() as tmp:
-            path = write_policy(tmp, '[tool.gui.release]\nmin_supported = ""\n')
-            self.assertIsNone(load_gui_policy(path))
-
-    def test_missing_file_is_an_error(self):
-        with TemporaryDirectory() as tmp:
-            with self.assertRaises(ValueError):
-                load_gui_policy(Path(tmp) / 'nope.toml')
-
     def test_invalid_version_is_an_error(self):
-        with TemporaryDirectory() as tmp:
-            path = write_policy(tmp, '[tool.gui.release]\n'
-                                     'min_supported = "latest"\n')
-            with self.assertRaises(ValueError):
-                load_gui_policy(path)
+        for value in ('latest', '0.1', 3):
+            with self.assertRaises(ValueError, msg=repr(value)):
+                parse_gui_min_supported(value)
 
     def test_unparseable_client_is_treated_as_zero(self):
         policy = GuiPolicy('0.1.6')

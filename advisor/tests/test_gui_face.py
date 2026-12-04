@@ -15,7 +15,7 @@ from urllib import error, parse, request
 
 from advisor.api import AdvisorApi, StubCalendarValidator, build_api_server
 from advisor.auth_client import AuthorizationRequired, AuthUnavailable
-from advisor.gui_policy import GuiPolicy, load_gui_policy
+from advisor.gui_policy import GuiPolicy
 from advisor.store import SessionStore
 
 OPENER = request.build_opener(request.ProxyHandler({}))

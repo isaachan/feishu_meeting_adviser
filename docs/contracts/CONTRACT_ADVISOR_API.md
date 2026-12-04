@@ -341,7 +341,7 @@ v1 中「revoked 终态再申请 → 409」作废（已定 2026-11-16）；旧 `
 
 ### 8.5 客户端版本门（v2.15，advisor ↔ gui）
 
-所有 `/gui/*` 请求带 `X-Client-Version: X.Y.Z`（缺省或无法解析按 `0.0.0`）。advisor 以 `advisor serve --gui-policy <pyproject>` 读取 `[tool.gui.release] min_supported`；未配置或该段缺失则不校验（本地与 `integrations/` 测试床默认不加门）。显式传入路径但文件不存在、或 `min_supported` 非法时，advisor 启动即失败。
+所有 `/gui/*` 请求带 `X-Client-Version: X.Y.Z`（缺省或无法解析按 `0.0.0`）。advisor 以启动参数 `--gui-min-supported <X.Y.Z>`（或环境变量 `GUI_MIN_SUPPORTED`）配置最低支持版本；未配置或为空则不校验（本地与 `integrations/` 测试床默认不加门）。该值由部署方独立维护，advisor 不读取客户端仓库文件；非空但不是 `X.Y.Z` 时 advisor 启动即失败（fail-fast）。
 
 低于 `min_supported` 的请求在进入业务逻辑前被拒绝，错误体沿用通用格式并附 `min_supported`：
 

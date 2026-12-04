@@ -9,7 +9,7 @@ from pathlib import Path
 from . import __version__
 from .api import AdvisorApi, StubCalendarValidator, build_api_server
 from .auth_client import HttpAuthClient
-from .gui_policy import load_gui_policy
+from .gui_policy import parse_gui_min_supported
 from .ingest import IngestServer, start_ingest_thread
 from meeting_shared.jsonlog import setup_logging
 from .model_backend import RemoteModelBackend
@@ -64,8 +64,8 @@ def main() -> None:
                             '(default: noam)')
     serve.add_argument('--nsdp-nag-s', type=float, default=300,
                        help='re-authorization DM reminder interval seconds')
-    serve.add_argument('--gui-policy', type=Path, default=None,
-                       help='path to gui/pyproject.toml for the client version gate')
+    serve.add_argument('--gui-min-supported', default='',
+                       help='minimum GUI client version (X.Y.Z); empty disables the gate')
 
     args = parser.parse_args()
     setup_logging('advisor', version=__version__)
@@ -75,14 +75,12 @@ def main() -> None:
         print('initialized', args.data_dir / 'adviser.sqlite3')
         return
 
-    gui_policy = None
     try:
-        gui_policy = load_gui_policy(args.gui_policy)
+        gui_policy = parse_gui_min_supported(args.gui_min_supported)
     except ValueError as exc:
         parser.error(str(exc))
     if gui_policy is not None:
-        LOG.info('gui policy: min_supported=%s source=%s',
-                 gui_policy.min_supported, args.gui_policy)
+        LOG.info('gui policy: min_supported=%s', gui_policy.min_supported)
 
     database = args.data_dir / 'adviser.sqlite3'
     if not database.exists():

@@ -1,8 +1,6 @@
 """D4: /gui version gate against a real advisor process (integration bed)."""
 import json
-import tempfile
 import unittest
-from pathlib import Path
 from urllib import error, request
 
 from test_bed import TestBed
@@ -15,18 +13,13 @@ MIN = '0.9.0'
 class GuiVersionGateE2ETests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.tmp = tempfile.TemporaryDirectory()
-        policy = Path(cls.tmp.name) / 'pyproject.toml'
-        policy.write_text('[tool.gui.release]\n'
-                          f'min_supported = "{MIN}"\n', encoding='utf-8')
         cls.bed = TestBed(
-            extra_advisor_args=('--gui-policy', str(policy))).start()
+            extra_advisor_args=('--gui-min-supported', MIN)).start()
         cls.base = f'http://127.0.0.1:{cls.bed.ports["api"]}'
 
     @classmethod
     def tearDownClass(cls):
         cls.bed.stop()
-        cls.tmp.cleanup()
 
     def call(self, path, *, method='GET', version=None, token=None):
         headers = {}

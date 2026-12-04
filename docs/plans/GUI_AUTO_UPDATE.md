@@ -2,6 +2,8 @@
 
 状态：2026-12-04 立项，方案已对齐，**未实施**；2026-12-04 按评审意见修订（§3 #9–#10、§4.2–§4.4、§5、§6、§7.2、§8），同日二次评审修订（契约版本号、Windows 交接失败回滚、CI 强制签名），三次评审修订（`commit()` 三态语义、macOS 手动构建签名接线、若干验收项）。对应待办 [TODO.md](../../TODO.md) T25，任务拆解见 §5。上游设计：[gui/DESIGN.md](../../gui/DESIGN.md) §7（运行与分发形态）、[CONTRACT_ADVISOR_API.md](../contracts/CONTRACT_ADVISOR_API.md) §8（GUI 面）。
 
+> **2026-12-05 起随 [GUI_SERVER_SPLIT](GUI_SERVER_SPLIT.md) 调整**：`min_supported` 不再来自客户端 `gui/pyproject.toml`，改由服务端 `--gui-min-supported`/`GUI_MIN_SUPPORTED` 配置；`latest.json` 不再承载 `min_supported`，强制升级只认服务端 426。下文历史表述保留作决策记录。
+
 ## 1. 背景与现状
 
 GUI 客户端（PySide6 + PyInstaller）目前靠 GitHub Releases 手动分发：`.github/workflows/gui-release.yml` 在 `gui/pyproject.toml` 的 `project.version` 变化时自动构建并发布 `gui-v<version>`，附 `MeetingAdvisor-windows-x64-v<version>.exe`（onefile，约 66 MB）与 `MeetingAdvisor-macos-arm64-v<version>.zip`（onedir `.app`，约 42 MB）。仓库 public，下载免登录。

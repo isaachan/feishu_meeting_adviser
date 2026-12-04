@@ -1,13 +1,12 @@
-"""GUI client version policy loaded from ``[tool.gui.release]``.
+"""GUI client version policy provided as advisor configuration.
 
-The file is treated as data (``tomllib``); advisor never imports gui code.
+The minimum supported client version is a deployment setting; advisor never
+reads client-repository files.
 """
 
 import logging
 import re
 import threading
-import tomllib
-from pathlib import Path
 
 LOG = logging.getLogger(__name__)
 
@@ -54,24 +53,20 @@ class GuiPolicy:
                 path, client_version, self.min_supported)
 
 
-def load_gui_policy(path):
-    """Load ``min_supported``; ``None`` path or empty section means no gate."""
-    if path is None:
+def parse_gui_min_supported(value):
+    """Build a policy from a configured ``X.Y.Z`` string.
+
+    Empty or missing configuration disables the gate. A non-empty value that is
+    not ``X.Y.Z`` is a deployment error and raises ``ValueError`` so advisor
+    fails fast instead of silently running without the gate.
+    """
+    if value is None:
         return None
-    policy_path = Path(path)
-    try:
-        data = tomllib.loads(policy_path.read_text(encoding='utf-8'))
-    except FileNotFoundError:
-        raise ValueError(f'gui policy file not found: {policy_path}') from None
-    except (OSError, tomllib.TOMLDecodeError) as exc:
-        raise ValueError(f'cannot read gui policy {policy_path}: {exc}') from None
-    release = data.get('tool', {}).get('gui', {}).get('release', {})
-    if not isinstance(release, dict):
-        raise ValueError(f'{policy_path}: [tool.gui.release] must be a table')
-    value = release.get('min_supported')
-    if value is None or value == '':
+    if not isinstance(value, str):
+        raise ValueError(f'gui min_supported must be a string, got {value!r}')
+    value = value.strip()
+    if value == '':
         return None
-    if not isinstance(value, str) or parse_version(value) is None:
-        raise ValueError(
-            f'{policy_path}: min_supported must be X.Y.Z, got {value!r}')
+    if parse_version(value) is None:
+        raise ValueError(f'gui min_supported must be X.Y.Z, got {value!r}')
     return GuiPolicy(value)

@@ -97,7 +97,7 @@ start advisor 8380 "$VENV/bin/advisor" serve --data-dir "$DATA/advisor" \
   --stt-url ws://127.0.0.1:8392 --gateway-url http://127.0.0.1:8377 \
   --auth-url http://127.0.0.1:8381 --model remote --remote-backend "$REMOTE_BACKEND" \
   --decision-output "$DECISION_OUTPUT" \
-  --calendar feishu --nsdp noam --gui-policy "$ROOT/gui/pyproject.toml"
+  --calendar feishu --nsdp noam --gui-min-supported "${GUI_MIN_SUPPORTED:-}"
 
 # 飞书长连接直连，避免 macOS 系统 SOCKS 代理导致 WebSocket 握手超时。
 BOT_NO_PROXY="${no_proxy:-},${NO_PROXY:-},feishu.cn,.feishu.cn"
