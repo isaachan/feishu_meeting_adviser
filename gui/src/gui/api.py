@@ -6,6 +6,8 @@ the device_token and login URLs.
 import json
 from urllib import error, parse, request
 
+from . import __version__
+
 LOOPBACK_HOSTS = ('localhost', '127.0.0.1', '::1')
 
 
@@ -25,8 +27,10 @@ def _opener_for(base_url):
 class ApiError(Exception):
     """Non-2xx reply; ``code`` follows the contract (bad_token/expired/...)."""
 
-    def __init__(self, status, code, message=''):
+    def __init__(self, status, code, message='', **extra):
         self.status, self.code, self.message = status, code, message
+        self.extra = extra
+        self.min_supported = extra.get('min_supported')
         super().__init__(f'{status} {code}: {message}')
 
 
@@ -35,7 +39,7 @@ class NetworkError(Exception):
 
 
 class GuiApiClient:
-    def __init__(self, base_url, *, timeout=10.0, opener=None):
+    def __init__(self, base_url, *, timeout=10.0, opener=None, client_version=None):
         if not isinstance(base_url, str):
             raise ValueError('base_url required')
         value = base_url.strip().rstrip('/')
@@ -43,10 +47,12 @@ class GuiApiClient:
             raise ValueError('server url must start with http:// or https://')
         self.base_url = value
         self.timeout = timeout
+        self.client_version = client_version or __version__
         self._open = opener or _opener_for(value).open
 
     def _call(self, method, path, *, body=None, token=None):
-        headers = {'Accept': 'application/json'}
+        headers = {'Accept': 'application/json',
+                   'X-Client-Version': self.client_version}
         data = None
         if body is not None:
             data = json.dumps(body).encode('utf-8')
@@ -91,4 +97,7 @@ def _http_error(exc):
     detail = payload.get('error') if isinstance(payload, dict) else None
     if not isinstance(detail, dict):
         detail = {}
-    return ApiError(exc.code, detail.get('code', 'internal'), detail.get('message', ''))
+    extra = {key: value for key, value in detail.items()
+             if key not in ('code', 'message')}
+    return ApiError(exc.code, detail.get('code', 'internal'),
+                    detail.get('message', ''), **extra)

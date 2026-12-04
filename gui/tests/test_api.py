@@ -40,6 +40,8 @@ class FakeGuiServer:
         self.bearer = None  # expected Authorization value for protected routes
         self.session_payload = {'user': {'open_id': 'ou_A'}, 'sessions': []}
         self.requests = []
+        self.versions = []
+        self.force_426 = False
         handler = type('Handler', (_Handler,), {'server_impl': self})
         self.httpd = ThreadingHTTPServer(('127.0.0.1', 0), handler)
         self.httpd.daemon_threads = True
@@ -69,6 +71,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         impl = self.server_impl
+        impl.versions.append(self.headers.get('X-Client-Version'))
         parsed = parse.urlsplit(self.path)
         query = parse.parse_qs(parsed.query, keep_blank_values=True)
         if parsed.path == '/gui/login/poll':
@@ -86,6 +89,12 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if parsed.path == '/gui/sessions':
             impl.requests.append(('sessions', self.headers.get('Authorization')))
+            if impl.force_426:
+                self._reply(426, {'error': {
+                    'code': 'upgrade_required',
+                    'message': 'client version 0.1.5 is below minimum 0.1.6',
+                    'min_supported': '0.1.6'}})
+                return
             if impl.bearer is not None and \
                     self.headers.get('Authorization') != 'Bearer ' + impl.bearer:
                 self._reply(401, {'error': {'code': 'bad_token', 'message': 'x'}})
@@ -96,6 +105,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         impl = self.server_impl
+        impl.versions.append(self.headers.get('X-Client-Version'))
         parsed = parse.urlsplit(self.path)
         length = int(self.headers.get('Content-Length') or 0)
         body = json.loads(self.rfile.read(length) or b'{}')
@@ -131,6 +141,27 @@ class ApiClientTests(unittest.TestCase):
         done = self.client.login_poll('dc-done')
         self.assertEqual(done['status'], 'completed')
         self.assertEqual(done['user']['open_id'], 'ou_A')
+
+    def test_requests_carry_client_version(self):
+        from gui import __version__
+
+        self.client.login_start()
+        self.assertEqual(self.server.versions[-1], __version__)
+
+    def test_custom_client_version(self):
+        client = GuiApiClient(f'http://127.0.0.1:{self.server.port}',
+                              opener=OPENER.open, client_version='9.9.9')
+        client.login_start()
+        self.assertEqual(self.server.versions[-1], '9.9.9')
+
+    def test_upgrade_required_exposes_min_supported(self):
+        self.server.force_426 = True
+        with self.assertRaises(ApiError) as ctx:
+            self.client.sessions('dt-x')
+        self.assertEqual((ctx.exception.status, ctx.exception.code),
+                         (426, 'upgrade_required'))
+        self.assertEqual(ctx.exception.min_supported, '0.1.6')
+        self.assertEqual(ctx.exception.extra['min_supported'], '0.1.6')
 
     def test_unknown_device_maps_to_api_error(self):
         with self.assertRaises(ApiError) as ctx:
