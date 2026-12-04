@@ -1,6 +1,6 @@
 # GUI 自动版本检查与升级：方案
 
-状态：2026-12-04 立项，方案已对齐，**未实施**。对应待办 [TODO.md](../../TODO.md) T25，任务拆解见 §5。上游设计：[gui/DESIGN.md](../../gui/DESIGN.md) §7（运行与分发形态）、[CONTRACT_ADVISOR_API.md](../contracts/CONTRACT_ADVISOR_API.md) §8（GUI 面）。
+状态：2026-12-04 立项，方案已对齐，**未实施**；2026-12-04 按评审意见修订（§3 #9–#10、§4.2–§4.4、§5、§6、§7.2、§8）。对应待办 [TODO.md](../../TODO.md) T25，任务拆解见 §5。上游设计：[gui/DESIGN.md](../../gui/DESIGN.md) §7（运行与分发形态）、[CONTRACT_ADVISOR_API.md](../contracts/CONTRACT_ADVISOR_API.md) §8（GUI 面）。
 
 ## 1. 背景与现状
 
@@ -43,10 +43,12 @@ GUI 客户端（PySide6 + PyInstaller）目前靠 GitHub Releases 手动分发�
 | 2 | 硬保证的来源 | advisor 对全部 `/gui/*` 校验 `X-Client-Version`，低于 `min_supported` 返回 `426 upgrade_required` | 客户端弹窗是配合式的：连不上 GitHub、更新器出错、用户杀进程都挡不住 |
 | 3 | 清单与二进制托管 | GitHub 静态文件 `latest.json`，不用 `api.github.com` | 匿名 API 限额 60 次/时/IP，静态直链无限额 |
 | 4 | 服务端如何得知 `min_supported` | 启动时读部署 commit 里的 `gui/pyproject.toml` | 服务器不能访问 GitHub Release（见 TODO T20）；prod 是完整 git checkout（`scripts/prod-run.sh` 用 `git rev-parse HEAD`） |
-| 5 | 采集中遇到强制升级 | 延后到本次采集结束，期间禁止发起新采集 | 不中断会议 |
+| 5 | 采集中遇到强制升级 | 延后到本次采集结束，期间禁止发起新采集；首次收到 426 即停会话轮询，采集继续 | 不中断会议，也不再重复请求 |
 | 6 | 无法原地替换 | 下载后打开所在目录，并给出手动替换说明 | 安装目录只读、App Translocation 等场景无法自动完成 |
 | 7 | macOS TCC | 构建时用稳定的自签证书 codesign（非 Apple 证书、不公证） | 升级后授权保留；Gatekeeper 行为不变 |
 | 8 | 检查时机与「稍后」 | 启动 + 每 4 小时 + 手动；「稍后」= 同一版本下次启动再提醒，强制不受其影响 | — |
+| 9 | 更新交接与退出 | 安装器只负责交接，不负责退出；`commit()` 只在应用唯一的 `app.quit()` 调用点 `_close_and_quit()` 执行 | `_request_quit()` 在采集中返回 `False` 并异步停采集，紧跟交接会在采集未停时启动新实例 |
+| 10 | 426 的服务端日志 | 版本门内自行回复，不经通用错误日志；按 `client_version` 去重，首次 WARNING、之后 DEBUG | 通用 `ApiError` 路径对每个错误打 WARNING；v0.1.5 收到 426 后仍每 5–10 秒轮询且无法自停 |
 
 版本规则（版本串统一为 `X.Y.Z`）：`当前 < min_supported` → 强制；`min_supported ≤ 当前 < version` → 推荐；`当前 ≥ version` → 无更新。
 
@@ -115,7 +117,9 @@ min_supported = "0.1.6"
 
 保证的准确边界：强制生效后，低版本客户端不能登录、列表、拿到采集参数，即不能开始服务任何新会议；进行中的采集不中断。
 
-接线：`advisor serve` 增加 `--gui-policy <pyproject 路径>`；`scripts/prod-run.sh` 与 `scripts/local-up.sh` 的 advisor 行指向仓库内 `gui/pyproject.toml`。advisor 只把该文件当数据读取（tomllib），不导入 gui 源码。`/gui/sessions` 在访问日志静默清单中，拒绝时须显式打 warning（含 client_version 与 min_supported）。
+接线：`advisor serve` 增加 `--gui-policy <pyproject 路径>`；`scripts/prod-run.sh` 与 `scripts/local-up.sh` 的 advisor 行指向仓库内 `gui/pyproject.toml`。advisor 只把该文件当数据读取（tomllib），不导入 gui 源码。
+
+426 的日志：版本门自行回复并记录，不进入通用的 `ApiError` 处理路径。现状是该路径对每个错误都打一条 WARNING（`advisor/src/advisor/api.py:937`），而访问日志静默清单（`api.py:927-934`）只管成功的请求。v0.1.5 收到 426 后仍按原节奏轮询（采集中 5 秒、空闲 10 秒、登录页 2.5 秒）且无法自停，逐条打 WARNING 会重演 [2026-12-01 的日志刷屏事故](INCIDENT_2026-12-01_advisor-log-bot-polling-noise.md)。规则：按 `client_version` 去重，每个进程内每个 `client_version` 首次拒绝打一条 WARNING（含路径、client_version、min_supported），之后降为 DEBUG。
 
 ### 4.3 客户端：检查、决策与状态机
 
@@ -128,32 +132,41 @@ min_supported = "0.1.6"
 3. 清单的 `version` 高于当前版本 → 推荐。
 4. 其余 → 无更新。版本串解析失败按无法比较处理：不提示、不强制。
 
-状态机：
+状态：`idle` → `available(recommended | forced)` → `downloading` → `ready`（已下载、校验且 `prepare()` 成功，等待用户重启）。任一步失败进入 `failed`，回到 `available` 可重试；不能原地替换则转手动兜底。交接（`commit()`）发生在进程退出前，不是状态机里的状态。
 
-```text
-idle → available(recommended | forced) → downloading → ready → applying → done
-                                                   ↘ failed（回到 available，可重试或手动兜底）
-```
-
+- **线程模型**：清单检查、下载、校验、`prepare()` 全部在更新器专属线程执行，不经 `Controller.run_async`（`app.py:294`，用单把 `_worker_lock` 串行所有后台任务，长下载会阻塞会话轮询和登录轮询）。更新器线程不直接改 Controller 状态，结果经 queued 信号回到 UI 线程，与现有 worker 的做法一致。
 - **推荐升级**：非阻塞提示（立即更新 / 稍后 / 查看详情）。采集中不弹，采集结束后再提示。「稍后」记录被推迟的版本号，同一版本下次启动才再提醒；强制不受其影响。
-- **强制升级**：模态且不可关闭的对话框，只有「立即更新」「退出」。采集中只置 pending，`do_start_capture` 拒绝新采集并提示，采集结束后进入对话框。强制状态下停掉会话轮询，避免每 5 秒重复 426。GitHub 不可达或下载失败时显示「需升级到 ≥ X」、「打开下载页」（浏览器打开发布页）和联系人，没有「稍后」。
-- **下载与缓存**：后台线程下载到 `platforms.update_root()`（与现有 `capture_root()` / `log_root()` 同款分发，三个平台模块都要实现；macOS `~/Library/Application Support/gui/updates/`，Windows `%LOCALAPPDATA%\gui\updates\`）。流式写 `.part`，校验 size 与 sha256 后原子改名，失败删 `.part`；启动时清理残留 `.part` 与旧包。
-- **426 的客户端处理**：`do_poll_sessions` 现在把非 `bad_token` 的 `ApiError` 一律当离线，需单独识别 `upgrade_required`，不进离线、不清 token；`_start_login`、`do_login_tick` 同理。Controller 新增状态 `update_required`。
-- **应用更新**：「重启以完成更新」复用现有退出路径 `_request_quit()`（采集中先确认停止）→ `installer.apply()` → `_close_and_quit()`；apply 失败回到失败态并走手动兜底。
+- **强制升级**：模态且不可关闭的对话框，只有「立即更新」「退出」。首次收到 426 立即停掉会话和登录轮询，采集继续；采集中只置 pending，`do_start_capture` 拒绝新采集并提示，采集结束后进入对话框。停轮询期间，会话联动（会话 paused 或 ended 时停采集）由 ingest 下发的 `session_paused` / `session_ended` 兜底。GitHub 不可达或下载失败时显示「需升级到 ≥ X」、「打开下载页」（浏览器打开发布页）和联系人，没有「稍后」。
+- **采集结束的收尾**：`poll_capture_stats` 现在在采集结束时只要持有 token 就进 `listing`（`app.py:273`），会吞掉采集期间挂起的强制态。改为先消费 pending：有强制 pending 则进 `update_required` 并弹强制对话框，有推荐 pending 则提示推荐升级，否则才进 `listing`。`_on_page_changed('update_required')` 停掉会话与登录定时器；`_on_capture_finished` 末尾的 `_poll_sessions()`（`app.py:563`）在强制态不再调用。
+- **下载与缓存**：更新器线程下载到 `platforms.update_root()`（与现有 `capture_root()` / `log_root()` 同款分发，三个平台模块都要实现；macOS `~/Library/Application Support/gui/updates/`，Windows `%LOCALAPPDATA%\gui\updates\`）。流式写 `.part`，校验 size 与 sha256 后原子改名，失败删 `.part`；启动时清理残留 `.part` 与旧包。
+- **426 的客户端处理**：识别点共三处，缺一不可。Controller 新增状态 `update_required`。
+  1. `do_poll_sessions()`，对应 `/gui/sessions`。现在把非 `bad_token` 的 `ApiError` 一律当离线，需单独识别 `upgrade_required`：不进离线、不清 token，进入强制态。
+  2. `LoginFlow.tick()`，对应 `/gui/login/poll`。现在对未知 `ApiError` 直接 `raise`（`login.py:45`），异常在 `run_async` 里被吞，登录页停在最后一条状态并每 2.5 秒重复请求。改为把 `upgrade_required` 映射成终态事件 `{'state': 'upgrade_required', 'min_supported': …}` 并清空 `_device_code`；`do_login_tick` 收到该事件进入强制态。清空后 `in_progress` 为假，后续 tick 自动空转。
+  3. `_start_login()`，对应 `/gui/login/start`。先于「离线」分支识别 `upgrade_required`。boot、换地址、刷新登录链接、登出、`bad_token` 五条路径都经过它，改这一处即可。
+
+  `/gui/logout` 的 426 可忽略，`do_logout` 本来就吞掉所有 `ApiError`。
+- **应用更新**：安装器不负责退出，退出只由应用负责。
+  - `prepare(archive)` 在下载校验通过后、进入 `ready` 之前执行：可原地性检查、暂存文件、生成 helper。失败当场转手动兜底，应用照常运行。
+  - 「重启以完成更新」按钮置 `_apply_pending` 标志后调用 `_request_quit()`。返回 `True`（未采集中）时直接调用 `_close_and_quit()`。采集中它会弹确认框：用户同意则返回 `False` 并异步停采集，由 `_poll_quit` 走到 `_close_and_quit()`；用户拒绝同样返回 `False`。所以返回 `False` 后要看 `_quit_pending`：为真表示已确认、等待采集停完，标志保留；为假表示用户取消，清掉标志。
+  - `_close_and_quit()`（`app.py:474`，唯一的 `app.quit()` 调用点）在 `quit` 之前执行 `commit()`。`commit()` 抛错则清掉标志、不退出，转手动兜底。`_poll_quit` 的 6 秒上限到时会照常退出，交接也照常进行。
+  - 空闲时关窗不带标志，不会触发更新。
 
 ### 4.4 客户端：替换安装器
 
-公共接口 `platforms.installer()`：`can_apply(archive)` 与 `apply(archive)`（调用后应用退出）。
+公共接口 `platforms.installer()`：`prepare(archive)` 与 `commit()`。安装器只负责交接，不负责退出，退出由应用的 `_close_and_quit()` 完成（见 §4.3）。两个平台共用一条规则：新版本落到当前运行文件的路径和名字，与下载资产名无关；资产名只用于下载缓存。
 
 macOS（onedir `.app` 不能在运行中替换：Qt 插件与 `.so` 懒加载会崩）：
 
 - 由 `sys.executable` 定位当前 `.app`。
 - 不能原地的情形：非 frozen；路径落在 App Translocation 的随机目录下，或 bundle 带 quarantine 属性；安装目录不可写。
-- `apply` 把 helper 脚本写到临时目录并脱离启动（`start_new_session=True`）：等当前 PID 退出（上限 60 秒）→ 旧 `.app` 改名 `.bak` → `ditto -x -k` 解压到安装目录 → 成功删 `.bak`，失败把 `.bak` 移回 → `open` 新 `.app` 路径。helper 输出追加到 `gui.log`。
+- `prepare()` 生成 helper 脚本并写到临时目录。`commit()` 以脱离方式启动它（`start_new_session=True`）：等当前 PID 退出（上限 60 秒）→ 旧 `.app` 改名 `<目录名>.bak` → `ditto -x -k` 解压到安装目录，并把解出的 bundle 改成当前的目录名 → 成功删 `.bak`，失败把 `.bak` 移回 → `open` 新 `.app` 路径。helper 输出追加到 `gui.log`。
 
 Windows（onefile exe 运行中可改名、不可覆盖）：
 
-- `apply`：下载的 exe 复制为同目录 `MeetingAdvisor.new` → 当前 exe 改名 `MeetingAdvisor.old`（已存在则先删）→ `.new` 改为正式名 → `Popen` 启动新 exe → 退出。新进程启动时（`launcher.py`）删除同目录残留 `MeetingAdvisor.old`。
+- 命名：当前运行文件即 `sys.executable`（onefile 下是外层 exe，不是解压目录里的副本）。用户可能保留资产名 `MeetingAdvisor-windows-x64-v0.1.5.exe`，也可能改过名。暂存文件由它派生：`<当前文件名>.new`、`<当前文件名>.old`，同目录。
+- `prepare()`：把下载的 exe 复制为 `<当前文件名>.new`。
+- `commit()`：当前 exe 改名 `.old`（已存在则先删）→ `.new` 改回当前文件名 → `Popen` 启动新 exe → 返回，由应用退出。
+- 清理（`launcher.py`，仅 frozen + Windows 生效）：启动时若存在 `.new` 一律删除，那是上次中途失败的残留；若存在 `.old` 则删除并最多重试 15 秒，因为 onefile 的外层 bootloader 在子进程退出后还要清理临时目录，期间 `.old` 仍被占用。
 - 目录不可写走手动兜底。
 
 手动兜底：`QDesktopServices` 打开下载目录，提示「用新包替换旧包后重新打开」。
@@ -192,27 +205,27 @@ TCC（Transparency, Consent, and Control）是 macOS 的隐私权限系统。会
 |---|---|---|
 | B1 | `gui/src/gui/version.py` | `parse()` 只接受 `X.Y.Z` 与比较；解析失败按无法比较处理 |
 | B2 | `gui/src/gui/update_client.py` | `fetch_manifest()` 拉清单并校验字段，按 `sys.platform` + `platform.machine()` 选本平台资产（没有则视为无更新）；`download()` 按 §4.3 |
-| B3 | `gui/src/gui/update.py` | 状态机与决策函数；缓存目录 `platforms.update_root()`；`config.py` 增加「已推迟的版本号」键 |
-| B4 | `gui/src/gui/platforms/` 替换安装器 | 按 §4.4 实现 macos / windows / generic 三个模块 |
+| B3 | `gui/src/gui/update.py` | 状态机与决策函数；缓存目录 `platforms.update_root()`；`config.py` 增加「已推迟的版本号」键；更新器专属线程，不经 `run_async`，结果经 queued 信号回 UI 线程 |
+| B4 | `gui/src/gui/platforms/` 替换安装器 | 按 §4.4 实现 macos / windows / generic 三个模块的 `prepare()` / `commit()`，含 `launcher.py` 的启动清理 |
 
 **C · 客户端 UI**
 
 | # | 任务 | 要点 |
 |---|---|---|
 | C1 | `api.py` | 所有 `/gui/*` 请求带 `X-Client-Version`；`ApiError` 增加额外字段（至少 `min_supported`），由 `_http_error` 解析 |
-| C2 | `app.py` Controller | 新增状态 `update_required`；sessions、login start、login poll 三处识别 426；采集中延后；强制状态下停会话轮询 |
+| C2 | `app.py` Controller、`login.py` | 新增状态 `update_required`；三个识别点：`do_poll_sessions`、`LoginFlow.tick()`、`_start_login`；首次 426 即停会话与登录轮询；采集结束时先消费 pending 再决定是否进 `listing`；`_on_capture_finished` 在强制态不再 poll |
 | C3 | `ui/tray.py` | 菜单项随状态切换（有新版本 / 正在下载更新 / 重启以完成更新），另有「检查更新」「关于」；新增对应信号 |
 | C4 | 对话框（`ui/pages.py` 或新建 `ui/update.py`） | 推荐对话框、强制对话框、下载进度条 |
-| C5 | 应用更新（`MainWindow`） | 复用 `_request_quit()` → `installer.apply()` → `_close_and_quit()`；失败走手动兜底 |
+| C5 | 应用更新（`MainWindow`） | 「重启以完成更新」：置 `_apply_pending` 后调 `_request_quit()`，返回 `False` 时按 `_quit_pending` 区分等待与取消；`_close_and_quit()` 里执行 `installer.commit()`；失败不退出，转手动兜底 |
 
 **D · advisor 版本门**
 
 | # | 任务 | 要点 |
 |---|---|---|
 | D1 | 契约 `CONTRACT_ADVISOR_API` §8 → v2.14 | 请求头、426 与错误体、规则、来源、作用范围；§8.5 风险表加「版本头为客户端自报，对内部受信客户端有效，不防篡改」；§10 版本记录追加 |
-| D2 | `advisor/src/advisor/__main__.py`、`api.py` | `serve` 增加 `--gui-policy`；分发 `/gui/*` 四个端点前统一校验；拒绝时显式打 warning；启动日志打印生效的 `min_supported` |
+| D2 | `advisor/src/advisor/__main__.py`、`api.py` | `serve` 增加 `--gui-policy`；分发 `/gui/*` 四个端点前统一校验，426 在版本门内回复并按 `client_version` 去重记录（§4.2）；启动日志打印生效的 `min_supported` |
 | D3 | 接线 | `scripts/prod-run.sh`、`scripts/local-up.sh` 的 advisor 行追加 `--gui-policy`；`integrations/test_deploy_scripts.py` 受影响断言同步 |
-| D4 | 测试 | `advisor/tests/`：版本比较、无头、非法头、未配置不生效、文件缺失或格式非法时启动报错、四个 `/gui/*` 均返回 426 且错误体含 `min_supported`、非 `/gui/*` 不受影响。`integrations/` 用 `TestBed(extra_advisor_args=[...])` 传一个 `min_supported` 很高的临时 policy 断言 426；现有 `test_gui_e2e.py` 不传 policy，保持通过 |
+| D4 | 测试 | `advisor/tests/`：版本比较、无头、非法头、未配置不生效、文件缺失或格式非法时启动报错、四个 `/gui/*` 均返回 426 且错误体含 `min_supported`、非 `/gui/*` 不受影响、同一 `client_version` 连续 426 只产生一条 WARNING。`integrations/` 用 `TestBed(extra_advisor_args=[...])` 传一个 `min_supported` 很高的临时 policy 断言 426；现有 `test_gui_e2e.py` 不传 policy，保持通过 |
 
 **E · 文档**
 
@@ -226,8 +239,8 @@ TCC（Transparency, Consent, and Control）是 macOS 的隐私权限系统。会
 
 | # | 任务 | 要点 |
 |---|---|---|
-| F1 | 单测 | 清单解析与决策矩阵、sha256 / size 不符、状态迁移、「稍后」、残留清理、请求头与 426 解析 |
-| F2 | 替换逻辑 | 临时目录 + 假 `.app` / 假 exe + 注入命令执行器，验证等待、备份、替换、回滚；Windows 改名序列放进 CI 全平台可测的纯函数 |
+| F1 | 单测 | 清单解析与决策矩阵、sha256 / size 不符、状态迁移、「稍后」、残留清理、请求头与 426 解析、`LoginFlow` 对 `upgrade_required` 的终态映射、采集结束时 pending 强制态的消费 |
+| F2 | 替换逻辑 | 临时目录 + 假 `.app` / 假 exe + 注入命令执行器，验证等待、备份、替换、回滚；Windows：改名后的运行文件升级后名字不变、`.new` / `.old` 由当前文件名派生、残留 `.new` 与 `.old` 的启动清理；改名序列放进 CI 全平台可测的纯函数 |
 | F3 | Qt offscreen 冒烟 | 菜单项随状态变化、对话框按钮与信号、强制对话框不可关闭 |
 | F4 | 真机验收 | 见 §7.2 |
 | F5 | 回归 | `quality.yml` 的 gui / advisor 与 integration 作业全绿；按 release-tag skill 跑本地全量 |
@@ -237,8 +250,8 @@ TCC（Transparency, Consent, and Control）是 macOS 的隐私权限系统。会
 1. release manager 运行 `gui/macos/make-signing-cert.sh`，把 p12（base64）、密码、证书标识上传为三个 GitHub Secrets。私钥不进仓库。
 2. 全部任务合入。最后一个 commit 把 `gui` 升到 0.1.6 并设 `min_supported = "0.1.6"`，同时 bump `advisor`。
 3. CI 发布 `gui-v0.1.6`，核对 `latest.json` 的 sha256 与资产一致。
-4. 部署服务端，版本门生效。此后 v0.1.5 的连接会被拒，且只显示离线。
-5. 两台机器手动安装 0.1.6，重新授权屏幕录制和麦克风各一次。
+4. 两台机器手动安装 0.1.6，重新授权屏幕录制和麦克风各一次。
+5. 部署服务端，版本门生效。先装客户端再部署，是因为 v0.1.5 收到 426 后无法自停轮询。若此时仍有 v0.1.5 在线，它的连接会被拒且只显示离线，服务端对每个 `client_version` 只记一条 WARNING。
 6. 之后每个版本：bump 版本并设 `min_supported` → CI 自动发布 → 客户端自动升级。要让强制生效必须部署服务端。
 
 ## 7. 验收
@@ -255,9 +268,10 @@ TCC（Transparency, Consent, and Control）是 macOS 的隐私权限系统。会
 1. 网络：两台笔记本经系统代理能访问 `github.com` 与 release 资源 CDN，能下载 `latest.json`。
 2. TCC（选自签名的验证点）：自签名构建连发两版，升级后屏幕录制、麦克风授权保留；Keychain 里的 device_token 保留，不需重新登录。
 3. macOS：从「应用程序」安装的 `.app` 自动升级成功且不弹 Gatekeeper；从「下载」直接运行、`/Applications` 不可写时走手动兜底。
-4. Windows：自动升级成功、`.old` 被清理、Defender 不误报；目录不可写走手动兜底。
-5. 强制：发布 `min_supported` 高于当前版本并部署服务端后，采集中不中断，采集结束后弹强制对话框且无法再连接；断开 GitHub 时显示兜底链接。
-6. 异常：断网、坏包、下载中断后重启客户端可重试。
+4. Windows：自动升级成功、改名后的运行文件升级后名字不变、`.old` 被清理、Defender 不误报；目录不可写走手动兜底。
+5. 强制：发布 `min_supported` 高于当前版本并部署服务端后，采集中不中断且不再发会话轮询，采集结束后直接进入强制对话框，不闪现 `listing`，无法再连接；断开 GitHub 时显示兜底链接。若此时仍有 v0.1.5 在线，advisor.log 中 426 的 WARNING 每个 `client_version` 至多一条。
+6. 登录期强制：客户端停在登录页时服务端开启强制，应进入强制对话框，`gui.log` 不出现重复的 `background task failed`。
+7. 异常：断网、坏包、下载中断后重启客户端可重试。
 
 ## 8. 风险与注意事项
 
@@ -265,3 +279,4 @@ TCC（Transparency, Consent, and Control）是 macOS 的隐私权限系统。会
 - 被强制且连不上 GitHub 的笔记本只能手动处理（2 个用户可接受）。
 - 版本 bump 必须是最后一个 commit，理由见 §5。
 - 反代需透传 `X-Client-Version` 与 426 状态码，部署时顺手验证。
+- Windows 的 `.old` 在新进程启动 15 秒内仍被占用时会残留，留到下次启动再清理。
