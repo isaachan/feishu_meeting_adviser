@@ -410,7 +410,7 @@ class MainWindow(QMainWindow):
         self.updater.progress.connect(self._on_update_progress)
         self.updater.ready.connect(self._on_update_ready)
         self.updater.failed.connect(self._on_update_failed)
-        self.updater.state_changed.connect(lambda _state: self._sync_tray_update())
+        self.updater.state_changed.connect(self._on_updater_state)
         self._update_timer = QTimer(self)
         self._update_timer.setInterval(UPDATE_CHECK_INTERVAL_MS)
         self._update_timer.timeout.connect(self._check_updates)
@@ -522,6 +522,14 @@ class MainWindow(QMainWindow):
             return
         if manual:
             self.dashboard_page.set_error('正在检查更新…')
+
+    def _on_updater_state(self, state):
+        self._sync_tray_update()
+        if state == 'idle' and self._manual_check:
+            self._manual_check = False
+            self.dashboard_page.set_error('')
+            QMessageBox.information(self, '检查更新',
+                                    f'已是最新版本（{__version__}）。')
 
     def _sync_tray_update(self):
         state = self.updater.state

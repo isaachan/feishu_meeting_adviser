@@ -134,6 +134,15 @@ class AppSmokeTests(unittest.TestCase):
         self.window.updater = stub
         return stub
 
+    def test_manual_check_with_no_update_reports_latest(self):
+        stub = self._stub_updater()
+        with patch.object(QMessageBox, 'information') as info:
+            self.window._check_updates(manual=True)
+            stub.state = 'idle'
+            self.window._on_updater_state('idle')
+        self.assertEqual(stub.check_calls, 1)
+        info.assert_called_once()
+
     def test_apply_update_commits_and_clears_pending(self):
         stub = self._stub_updater()
         stub.state = 'ready'
