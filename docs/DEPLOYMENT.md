@@ -1,6 +1,13 @@
 # 部署 · 节点与基线（v0.5 草案）
 
-> **生产部署**：主服务留在 Ubuntu `10.132.67.11`，运维台入口为 `http://meetingadvisor-admin.nioint.com/`，需飞书 OAuth 和 `ADMIN_USERS` 白名单。官网与 Prompt Studio 在另一台机器上共用 `http://meetingadvisor.nioint.com`。两个域名均为公司内网 HTTP；实际操作以 §7 为准。
+## 当前部署环境
+
+| 环境 | 内网 IP | 部署内容 | 入口 |
+|---|---|---|---|
+| Prod | `10.112.238.232` | advisor、llm-gateway、stt-server、bot、auth、admin-site；日志平台 OpenObserve + Vector | [运维台](http://meetingadvisor-admin.nioint.com/)（需飞书 OAuth 和 `ADMIN_USERS` 白名单）、[OpenObserve](http://meetingadvisor-admin.nioint.com/logs/) |
+| 官网 | `10.114.64.190` | 静态官网、Prompt Studio | [官网](http://meetingadvisor.nioint.com/)、[Prompt Studio](http://meetingadvisor.nioint.com/prompt-studio/) |
+
+两个域名均为公司内网 HTTP。Agent 在两台服务器上均只做只读诊断，详见 [AGENTS.md](../AGENTS.md)；§7 的部署命令供人工运维参考。
 
 状态：设计基线。组件职责见 [ARCHITECTURE](ARCHITECTURE.md)。
 修订：v0.3 将 bot 与 OAuth 鉴权服务从 advisor 拆出，连同 advisor 共三个**独立部署节点**（v0.2 曾为 advisor 子系统）；v0.4 评审修订：v1 最简网络基线——后端不接公网，ingest 走受信网络明文 ws，auth 内部 API 仅 advisor 调用（bot 不直连）；**v0.5（2026-11-12）**：advisor 新增第三个对外入口 `/gui/*`（HTTPS 反代，gui 客户端用，CONTRACT_ADVISOR_API §8），组织者 laptop 承载增加 gui，凭据面新增 device_token。
@@ -88,7 +95,7 @@ bot 无业务持久状态（重启丢失的仅 IM 去重缓存，飞书事件重
 
 ### 7.1 前置条件和配置
 
-- 服务器 `10.132.67.11`，代码放在部署用户的 `$HOME/feishu_meeting_advisor`。以该用户执行下列命令；需有 sudo/systemd 权限。六个服务使用该 Linux 用户运行，因而可使用该用户已有的 noam、OpenCode 登录凭据和模型文件。
+- Prod 服务器 `10.112.238.232`，内网 DNS `meetingadvisor-admin.nioint.com` 指向该服务器。代码放在部署用户的 `$HOME/feishu_meeting_advisor`。以该用户执行下列命令；需有 sudo/systemd 权限。六个主服务使用该 Linux 用户运行，因而可使用该用户已有的 noam、OpenCode 登录凭据和模型文件。
 - 安装 Python 3.11+、`python3-venv`、pip 所需构建环境、curl、git 和 nginx；服务器需能安装各模块 Python 依赖。确认模型目录、noam 和 OpenCode 在该用户下可用。OpenCode 默认读取该用户的 `~/.local/share/opencode/auth.json`，也可通过 `OPENCODE_AUTH` 指定。
 - 切换前在飞书生产应用「安全设置 → 重定向 URL」添加 **`http://meetingadvisor-admin.nioint.com/oauth/callback`**。`/oauth/admin/callback` 是授权成功后的站内跳转，无需登记。Bot 消息订阅和卡片回传仍走长连接。确保浏览器可访问端口 80，采集客户端可访问 8400；admin-site 无需对外开放 8390。
 - 拷贝并编辑配置（填写真实的飞书凭据及三个绝对路径）：
@@ -132,7 +139,7 @@ scripts/prod-down.sh --drain --timeout 600
 
 ### 7.4 官网与 Prompt Studio
 
-将内网 DNS `meetingadvisor.nioint.com` 指向官网服务器。在该服务器通过 `scripts/prompt-studio-up.sh` 部署 Studio（已有 `scripts/prompt-studio.env` 时，确认 `PROMPT_STUDIO_HOST=127.0.0.1`），再执行 `scripts/official-site-up.sh`。官网脚本发布静态文件到 `/var/www/meetingadvisor` 并维护 `meetingadvisor-official` nginx 配置，不重启 Studio 或生产服务。若 Studio 改了端口，执行官网脚本时传入相同的 `PROMPT_STUDIO_PORT`。
+内网 DNS `meetingadvisor.nioint.com` 指向官网服务器 `10.114.64.190`。在该服务器通过 `scripts/prompt-studio-up.sh` 部署 Studio（已有 `scripts/prompt-studio.env` 时，确认 `PROMPT_STUDIO_HOST=127.0.0.1`），再执行 `scripts/official-site-up.sh`。官网脚本发布静态文件到 `/var/www/meetingadvisor` 并维护 `meetingadvisor-official` nginx 配置，不重启 Studio 或生产服务。若 Studio 改了端口，执行官网脚本时传入相同的 `PROMPT_STUDIO_PORT`。
 
 验收：打开 `http://meetingadvisor.nioint.com/` 检查页面和静态资源，打开 `http://meetingadvisor.nioint.com/prompt-studio/` 检查页面、`/prompt-studio/api/health` 和重放。详见 [Studio 反代说明](PROMPT_STUDIO_REVERSE_PROXY.md)。
 

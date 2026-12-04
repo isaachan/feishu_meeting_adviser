@@ -2,7 +2,7 @@
 
 独立静态站点。无构建步骤或运行时依赖，直接把本目录作为静态站点的发布目录即可；资源使用相对路径，也可发布在子路径下。
 
-内网部署：在官网服务器执行 `scripts/official-site-up.sh`，入口为 `http://meetingadvisor.nioint.com/`；同域 `/prompt-studio/` 反代到本机 Studio。详见[生产部署说明](../docs/DEPLOYMENT.md#74-官网与-prompt-studio)。
+内网部署：在官网服务器 `10.114.64.190` 执行 `scripts/official-site-up.sh`，入口为 `http://meetingadvisor.nioint.com/`；同域 `/prompt-studio/` 反代到本机 Studio。详见[部署说明](../docs/DEPLOYMENT.md#74-官网与-prompt-studio)。
 
 从仓库根目录本地预览：
 

@@ -4,7 +4,7 @@
 
 ## 1. 入口与登录
 
-- 地址：`http://meetingadvisor-admin.nioint.com/logs/`（只能在内网/VPN 访问）。
+- 部署在 Prod 服务器 `10.112.238.232`，入口：`http://meetingadvisor-admin.nioint.com/logs/`（只能在内网/VPN 访问）。
 - 账号：`scripts/prod.env` 里的 `OPENOBSERVE_ROOT_EMAIL` / `OPENOBSERVE_ROOT_PASSWORD`（OpenObserve 自己的账号，不是飞书）。
 - 登录后左侧菜单只会用到两项：**Logs**（查日志）和 **Data → Streams**（看存储量/保留期）。其余菜单（Metrics、Traces、Dashboards…）目前没有数据。
 - 时间列默认按浏览器时区显示（表头写着 `timestamp (Asia/Shanghai)`）。

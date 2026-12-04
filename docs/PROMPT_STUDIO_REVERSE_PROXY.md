@@ -1,6 +1,6 @@
 # Prompt Studio 内网反代
 
-官网与 Prompt Studio 共用 `meetingadvisor.nioint.com` 的内网 HTTP nginx 站点。根路径由 nginx 直接托管官网静态文件，`/prompt-studio/` 反代到同机 `127.0.0.1:8765`。管理域名不再代理 Studio。
+官网与 Prompt Studio 部署在官网服务器 `10.114.64.190`，共用 `meetingadvisor.nioint.com` 的内网 HTTP nginx 站点。根路径由 nginx 直接托管官网静态文件，`/prompt-studio/` 反代到同机 `127.0.0.1:8765`。Prod 管理域名不代理 Studio。
 
 ## 部署
 
