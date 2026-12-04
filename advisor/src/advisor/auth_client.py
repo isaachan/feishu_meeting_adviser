@@ -129,7 +129,7 @@ class HttpAuthClient:
             raise AuthUnavailable('network') from exc
 
     def gui_authorize_start(self):
-        """Returns {'authorize_url', 'state', 'expires_at'} for the QR login."""
+        """Returns {'authorize_url', 'state', 'expires_at'} for the link login."""
         try:
             return self._call('POST', '/authorize/start',
                               {'open_id': None, 'intent': 'gui:login'})
@@ -140,7 +140,7 @@ class HttpAuthClient:
         """Returns {'status': 'pending'|'completed'|'expired', 'user'?: {...}}.
 
         Auth maps unknown/expired states to 404; the GUI face surfaces that as
-        'expired' so the client regenerates the QR.
+        'expired' so the client refreshes the login link.
         """
         try:
             return self._call('GET', '/authorize/status?state=' + parse.quote(state))

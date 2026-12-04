@@ -1,7 +1,7 @@
 # OAuth 回调公网暴露 · 部署结构分析（2026-11-19）
 
 状态：历史提案（未实施）。现行内网 HTTP 回调配置见 [生产部署说明](DEPLOYMENT.md#71-前置条件和配置)。
-背景：gui 扫码登录要求手机（可能在内网/VPN 之外）扫码后能回访 OAuth 回调，需将 `http://meeting-advisor.nioint.com/oauth/callback` 公网化，域名换为 `meeting-advisor.nio.com`；**仅回调公网可达，其余入口维持内网**。
+背景（历史提案）：旧版 gui 的手机授权链路要求手机（可能在内网/VPN 之外）能回访 OAuth 回调，曾提案将 `http://meeting-advisor.nioint.com/oauth/callback` 公网化，域名换为 `meeting-advisor.nio.com`；**仅回调公网可达，其余入口维持内网**。现行 GUI 已改为浏览器链接登录（本机浏览器完成授权），本提案仅作历史记录。
 上游：[DEPLOYMENT](DEPLOYMENT.md) §2/§7、[CONTRACT_AUTH](CONTRACT_AUTH.md) §1、[gui/DESIGN](../gui/DESIGN.md) §4。
 
 ## 1. 现状梳理（2026-11-16 生产基线）
@@ -23,14 +23,14 @@
   1. nginx `server_name`（`scripts/prod-up.sh:11` 解析，且**硬编码断言 scheme == "http"**）；
   2. OAuth `redirect_uri`（`auth/src/auth/service.py:37`）；
   3. `/nsdp/submit`、`/jira/submit` 链接（service.py:229/270）。
-- GUI 二维码内容 = 飞书授权页 URL 原样透传（advisor/api.py:669 `login_url` = auth `authorize_url`）。手机扫码后**唯一需要回访的只有 `/oauth/callback`**——回调返回静态成功/失败页，无二次跳转；换取、落库均在服务端完成。
+- 旧版 GUI 手机授权链路把飞书授权页 URL 原样透传（advisor/api.py:669 `login_url` = auth `authorize_url`）。手机打开授权页后**唯一需要回访的只有 `/oauth/callback`**——回调返回静态成功/失败页，无二次跳转；换取、落库均在服务端完成。现行链接登录由本机浏览器走同一回调流程。
 - 因此「只公网开 callback」在流程上成立。
 
 ## 2. 结论
 
 - **部署形态不变**：单机 systemd + nginx 反代保留，不拆机、不加网关。
 - **入口层必须改**：公网 DNS/映射、nginx 双 server block + TLS、auth 拆分 base-url（小代码改动）、飞书后台回调注册、四处文档。
-- **一个关键架构事实**：`redirect_uri` 全局唯一——auth 对所有授权流程（GUI 扫码 `gui:login`、bot IM 下发的入会/list/observe 授权链接）用同一个 redirect_uri。注册成公网域名后，**内网桌面浏览器完成授权后也会被跳转到公网域名**，内网必须能解析并到达它（见 §5 风险 1）。
+- **一个关键架构事实**：`redirect_uri` 全局唯一——auth 对所有授权流程（GUI 登录 `gui:login`、bot IM 下发的入会/list/observe 授权链接）用同一个 redirect_uri。注册成公网域名后，**内网桌面浏览器完成授权后也会被跳转到公网域名**，内网必须能解析并到达它（见 §5 风险 1）。
 
 ## 3. 推荐方案：双域名（公网入口只放一条路径）
 
@@ -92,7 +92,7 @@ ingest ws :8400、云内 localhost 互调：全部不动
 1. auth 拆 `--oauth-base-url`（含单测：redirect_uri 与 submit 链接分源）。
 2. `prod-up.sh` / `prod-run.sh` / `prod.env.example`：双 base 变量、双 server block、https 断言放开、限流与审计日志。
 3. IT：公网 DNS + 映射 + 证书 + 内网 override；飞书后台回调注册更新。
-4. 停机窗口（无活跃会话）：`prod-down.sh` → 改 `prod.env` → `prod-up.sh`；验收 §5 清单（内网桌面授权链接全流程 + 手机扫码 GUI 登录全流程）。
+4. 停机窗口（无活跃会话）：`prod-down.sh` → 改 `prod.env` → `prod-up.sh`；验收 §5 清单（内网桌面授权链接全流程 + GUI 链接登录全流程）。
 5. 文档回写（§4.5 四处 + 本文标注实施结果）。
 
 ## 7. 备选方案：单域名 + ACL（不推荐）

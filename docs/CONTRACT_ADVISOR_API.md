@@ -283,7 +283,7 @@ v1 中「revoked 终态再申请 → 409」作废（已定 2026-11-16）；旧 `
 
 服务 GUI 客户端（`gui`）的登录与会话发现。与 §1–§7 的差异：**经 TLS 反代对外暴露**（`https://<域名>/gui/*` → `127.0.0.1:8380`，受信网络内 GUI 可达），鉴权用 **device_token**（设备凭据，非用户 OAuth 凭据；身份与登录时序见 CONTRACT_AUTH v1.2 与 [gui/DESIGN](../gui/DESIGN.md) §4）。错误体沿用通用格式；本节专属错误码不进 §1.1 总表。
 
-### 8.1 `POST /gui/login/start` —— 生成扫码登录
+### 8.1 `POST /gui/login/start` —— 生成登录链接
 
 ```json
 {}
@@ -313,7 +313,7 @@ v1 中「revoked 终态再申请 → 409」作废（已定 2026-11-16）；旧 `
 ```
 
 - advisor 内部轮询 auth `GET /authorize/status?state=`；completed 时铸造 `device_token`（`dt-` 前缀 + ≥32B urlsafe 随机），devices 表落 `sha256(token)`、`open_id`、`created_at`、`last_seen_at`，**只返回一次**（重复 poll 同 device_code → 已核销，404）。
-- 防冒领：领 token 需同时持有 `device_code`（仅 GUI）与完成 OAuth 的 `state`（仅扫码者链路）。
+- 防冒领：领 token 需同时持有 `device_code`（仅 GUI）与完成 OAuth 的 `state`（仅登录链路）。
 - 错误：404 `unknown_device`（不存在/已核销）/ 410 `expired`（TTL 过期）。
 
 ### 8.3 `GET /gui/sessions` —— 活跃会话发现（Bearer）
@@ -329,7 +329,7 @@ v1 中「revoked 终态再申请 → 409」作废（已定 2026-11-16）；旧 `
 ```
 
 - 会话集（v2）：该 open_id 名下全部**非 ended** 会话，按 `started_at` 倒序——`running`（含完整 `recorder_command_args`，可启动采集）；`paused`（`recorder_command_args` 为 `null`，GUI 展示"owner 离会暂停中"，**不自动重开**，恢复 running 后用户手动重新开始采集）；`draining`（`null`，仅展示）。args 组装复用建会逻辑（§2），白名单与 CONTRACT_RECORDER_STREAM 附录 A 一致。
-- 鉴权：device_token 未知/不匹配 → 401 `bad_token`（GUI 引导重新扫码）。
+- 鉴权：device_token 未知/不匹配 → 401 `bad_token`（GUI 引导重新登录）。
 - 红线：**响应不得含任何用户 OAuth 凭据**；流令牌 `st-xxx` 本就要下发 laptop 内存（仅由已登录客户端读取，不进入 Bot 卡片，见 §8.5）。
 
 ### 8.4 `POST /gui/logout` —— 注销设备（Bearer）

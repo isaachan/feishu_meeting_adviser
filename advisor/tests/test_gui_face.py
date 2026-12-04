@@ -128,7 +128,7 @@ class GuiFaceBase(unittest.TestCase):
 
 
 class LoginFlowTests(GuiFaceBase):
-    def test_start_returns_qr_url_and_pending_poll(self):
+    def test_start_returns_login_url_and_pending_poll(self):
         status, start = self.post('/gui/login/start')
         self.assertEqual(status, 200)
         self.assertTrue(start['login_url'].startswith('https://accounts.feishu.cn/'))

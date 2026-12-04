@@ -1,6 +1,6 @@
 """T5 GUI e2e：gui 客户端 ↔ 真 advisor/auth 进程（集成床）。
 
-覆盖：device-flow 扫码登录（stub OAuth，code 即 open_id，discovery 采纳）→
+覆盖：device-flow 链接登录（stub OAuth，code 即 open_id，discovery 采纳）→
 /gui/sessions 发现会话（args 指向床 ingest，流令牌与建会一致）→
 真 CaptureJob 推流 + 干净 stream_end → 源 drained → 结束会议 →
 draining/ended 后 args 置 null 或会话离开活动列表 → 登出后 401。
@@ -40,8 +40,8 @@ class GuiE2eTests(unittest.TestCase):
     def tearDownClass(cls):
         cls.bed.stop()
 
-    def scan_login(self, open_id):
-        """QR login with the stub browser (code IS the open_id)."""
+    def link_login(self, open_id):
+        """Link login with the stub browser (code IS the open_id)."""
         start = self.api.login_start()
         self.assertTrue(start['login_url'].startswith('https://accounts.feishu.cn/'))
         state = parse.parse_qs(parse.urlsplit(start['login_url']).query)['state'][0]
@@ -69,14 +69,14 @@ class GuiE2eTests(unittest.TestCase):
     def test_gui_full_chain(self):
         bed = self.bed
 
-        # 1) 扫码登录 → device_token + 身份（discovery 采纳扫码者）
-        poll = self.scan_login('ou_A')
+        # 1) 链接登录 → device_token + 身份（discovery 采纳登录者）
+        poll = self.link_login('ou_A')
         device_token = poll['device_token']
         self.assertTrue(device_token.startswith('dt-'))
         self.assertEqual(poll['user']['open_id'], 'ou_A')
         self.assertEqual(poll['user']['email'], 'ou_A@stub.local')
 
-        # 2) GUI 扫码后飞书已授权，入会仅要求补齐 NSDP 和 Jira。
+        # 2) GUI 登录后飞书已授权，入会仅要求补齐 NSDP 和 Jira。
         self.assertEqual(self.api.sessions(device_token)['sessions'], [])
         with self.assertRaises(error.HTTPError) as caught:
             http_post_json(f'http://127.0.0.1:{bed.ports["api"]}/sessions',

@@ -197,7 +197,7 @@ class AuthorizeFlowTests(unittest.TestCase):
 
 
 class DiscoveryLoginTests(unittest.TestCase):
-    """GUI 扫码登录（CONTRACT_AUTH v1.2）：discovery start + 采纳 + status。"""
+    """GUI 链接登录（CONTRACT_AUTH v1.2）：discovery start + 采纳 + status。"""
 
     def gui_authorize(self, service, transport):
         from urllib import parse

@@ -55,7 +55,7 @@
 - 生成 PKCE `verifier`/`challenge` 与 `state`；`state` 随机不可猜、**一次性**、TTL 10 min，服务端记录 `(state → open_id, intent, verifier, used)`。
 - `intent` 为待续接意图（如 `join:<会议号>`），仅用于回调成功页提示，不含敏感信息。
 - advisor 将 `authorize_url` 经 CONTRACT_ADVISOR_API 的 `authorization_required` 响应转给 bot → 小A。
-- **发现式登录变体（v1.2）**：`intent` 为 `gui:login` 时允许 `open_id` 缺省（`null`）——state 记录 `discovery=true`、不绑定 open_id；用于 gui 扫码登录（身份即待发现项）。回调时以 user_info 的 open_id **采纳**为主体（跳过防串换相等校验，见 §4.1）；非 discovery state 不受影响。
+- **发现式登录变体（v1.2）**：`intent` 为 `gui:login` 时允许 `open_id` 缺省（`null`）——state 记录 `discovery=true`、不绑定 open_id；用于 gui 链接登录（身份即待发现项）。回调时以 user_info 的 open_id **采纳**为主体（跳过防串换相等校验，见 §4.1）；非 discovery state 不受影响。
 - **admin-site 登录变体（v1.8）**：`intent` 为 `admin:login` 时同样允许 `open_id` 缺省（`null`），语义同 discovery；回调成功后 302 到 admin-site 回调（默认 `<base_url>/admin/oauth/callback?state=…`，`--admin-callback-url` 可覆盖，见 §4.1）。
 
 ### 2.2 `GET /credentials/{open_id}/token[?rejected=<token>]`

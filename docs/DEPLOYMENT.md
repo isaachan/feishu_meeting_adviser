@@ -45,7 +45,7 @@
 | 飞书自建应用 app_id/secret | `bot` 与 `auth` 各持一份所需配置（同一自建应用；bot 用于 IM 收发/tenant token，auth 用于 OAuth 换取），600 权限 | 两节点各自所需的最小能力 |
 | 组织者 user_access_token/refresh_token | **`auth` 节点**（按 open_id 隔离存储；0600+独立数据目录，静态加密可选） | 凭据生命周期由 auth 管理；advisor 经 auth API 取有效 token 用后不留存（bot 不直连 auth） |
 | 会话流令牌 | `advisor` 铸造 → bot 经 IM 命令下发 **或 GUI `/gui/sessions` 下发** → laptop 内存 | 仅绑定单一 session、短期、会话结束即吊销；**任何用户凭据不落 laptop** |
-| GUI device_token（v0.5） | laptop Keychain（明文）+ `advisor` devices 表（sha256 哈希） | 设备凭据，**非用户 OAuth 凭据**；扫码登录（device-flow，CONTRACT_AUTH v1.2 discovery）铸造；无 TTL（手动退出/服务端清理失效）；泄露影响面=可领该用户活跃会话的流令牌，与 ingest 明文 ws 同级受信面 |
+| GUI device_token（v0.5） | laptop Keychain（明文）+ `advisor` devices 表（sha256 哈希） | 设备凭据，**非用户 OAuth 凭据**；链接登录（device-flow，CONTRACT_AUTH v1.2 discovery）铸造；无 TTL（手动退出/服务端清理失效）；泄露影响面=可领该用户活跃会话的流令牌，与 ingest 明文 ws 同级受信面 |
 | GLM 凭据 | `llm-gateway` 运行环境（沿用旧 OpenCode 登录注入） | 模型执行 |
 | 节点间（云内） | 无 | localhost 互调无认证（同机受信边界；拆机部署时补 mTLS/服务间凭据） |
 
@@ -90,7 +90,7 @@ bot 无业务持久状态（重启丢失的仅 IM 去重缓存，飞书事件重
 
 - 服务器 `10.132.67.11`，代码放在部署用户的 `$HOME/feishu_meeting_advisor`。以该用户执行下列命令；需有 sudo/systemd 权限。六个服务使用该 Linux 用户运行，因而可使用该用户已有的 noam、OpenCode 登录凭据和模型文件。
 - 安装 Python 3.11+、`python3-venv`、pip 所需构建环境、curl、git 和 nginx；服务器需能安装各模块 Python 依赖。确认模型目录、noam 和 OpenCode 在该用户下可用。OpenCode 默认读取该用户的 `~/.local/share/opencode/auth.json`，也可通过 `OPENCODE_AUTH` 指定。
-- 切换前在飞书生产应用「安全设置 → 重定向 URL」添加 **`http://meetingadvisor-admin.nioint.com/oauth/callback`**。`/oauth/admin/callback` 是授权成功后的站内跳转，无需登记。Bot 消息订阅和卡片回传仍走长连接。确保浏览器和扫码手机可访问端口 80，采集客户端可访问 8400；admin-site 无需对外开放 8390。
+- 切换前在飞书生产应用「安全设置 → 重定向 URL」添加 **`http://meetingadvisor-admin.nioint.com/oauth/callback`**。`/oauth/admin/callback` 是授权成功后的站内跳转，无需登记。Bot 消息订阅和卡片回传仍走长连接。确保浏览器可访问端口 80，采集客户端可访问 8400；admin-site 无需对外开放 8390。
 - 拷贝并编辑配置（填写真实的飞书凭据及三个绝对路径）：
 
 ```bash
@@ -128,7 +128,7 @@ scripts/prod-down.sh --drain --timeout 600
 
 各服务初始版本均为 `0.1.0`，版本唯一来源为对应组件的 `pyproject.toml`。修改组件时递增其版本，提交后重新部署；`prod-up.sh` 会打印每个服务的已安装版本，也可执行例如 `.venv-prod/advisor/bin/advisor --version`。`deployed-commit` 与版本一起用于定位部署代码。共享内核 `meeting-shared` 的版本在 `shared/pyproject.toml` 独立维护；它与服务同批安装，无需在服务里锁版本。
 
-切换后走查 GUI 扫码、运维台登录、入会采集、Bot 卡片交互和日志入口。若已运行日志平台，使用现有日志平台脚本重启，让 OpenObserve 读取新的 `PUBLIC_BASE_URL`。验收后可下线旧 DNS 和飞书旧回调。
+切换后走查 GUI 登录、运维台登录、入会采集、Bot 卡片交互和日志入口。若已运行日志平台，使用现有日志平台脚本重启，让 OpenObserve 读取新的 `PUBLIC_BASE_URL`。验收后可下线旧 DNS 和飞书旧回调。
 
 ### 7.4 官网与 Prompt Studio
 

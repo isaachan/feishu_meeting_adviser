@@ -806,7 +806,7 @@ class AdvisorApi:
         if self.clock() >= entry['expires_at']:
             with self._gui_lock:
                 self._gui_logins.pop(device_code, None)
-            raise ApiError(410, 'expired', 'device code expired; scan a new QR')
+            raise ApiError(410, 'expired', 'device code expired; open a new login link')
         try:
             status = self.auth.authorize_status(entry['state'])
         except AuthUnavailable:
@@ -814,7 +814,7 @@ class AdvisorApi:
         if status.get('status') == 'expired':
             with self._gui_lock:
                 self._gui_logins.pop(device_code, None)
-            raise ApiError(410, 'expired', 'login state expired; scan a new QR')
+            raise ApiError(410, 'expired', 'login state expired; open a new login link')
         if status.get('status') != 'completed':
             return {'status': 'pending'}
         user = status.get('user') or {}
