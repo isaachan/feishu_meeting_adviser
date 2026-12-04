@@ -52,6 +52,35 @@ class TrayTests(unittest.TestCase):
         self.assertTrue(icon.connect_action.isEnabled())
         self.assertFalse(icon.disconnect_action.isVisible())
 
+    def test_update_menu_is_state_driven(self):
+        icon = tray.TrayIcon()
+        self.addCleanup(icon.tray.hide)
+        self.assertFalse(icon.update_action.isVisible())
+
+        icon.set_update('有新版本 0.1.6', enabled=True)
+        self.assertTrue(icon.update_action.isVisible())
+        self.assertTrue(icon.update_action.isEnabled())
+        self.assertEqual(icon.update_action.text(), '有新版本 0.1.6')
+
+        icon.set_update('重启以完成更新', enabled=True)
+        self.assertEqual(icon.update_action.text(), '重启以完成更新')
+
+        icon.set_update(None)
+        self.assertFalse(icon.update_action.isVisible())
+
+    def test_update_and_about_signals(self):
+        icon = tray.TrayIcon()
+        self.addCleanup(icon.tray.hide)
+        events = []
+        icon.check_updates_requested.connect(lambda: events.append('check'))
+        icon.update_requested.connect(lambda: events.append('update'))
+        icon.about_requested.connect(lambda: events.append('about'))
+        icon.check_update_action.trigger()
+        icon.set_update('有新版本', enabled=True)
+        icon.update_action.trigger()
+        icon.about_action.trigger()
+        self.assertEqual(events, ['check', 'update', 'about'])
+
 
 if __name__ == '__main__':
     unittest.main()

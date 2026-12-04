@@ -100,6 +100,9 @@ class TrayIcon(QObject):
     connect_requested = Signal()
     disconnect_requested = Signal()
     settings_requested = Signal()
+    check_updates_requested = Signal()
+    update_requested = Signal()
+    about_requested = Signal()
     quit_requested = Signal()
 
     def __init__(self, parent=None):
@@ -123,6 +126,15 @@ class TrayIcon(QObject):
         self.settings_action = self.menu.addAction('设置')
         self.settings_action.triggered.connect(
             lambda: self.settings_requested.emit())
+        self.check_update_action = self.menu.addAction('检查更新')
+        self.check_update_action.triggered.connect(
+            lambda: self.check_updates_requested.emit())
+        self.update_action = self.menu.addAction('有新版本')
+        self.update_action.setVisible(False)
+        self.update_action.triggered.connect(
+            lambda: self.update_requested.emit())
+        self.about_action = self.menu.addAction('关于')
+        self.about_action.triggered.connect(lambda: self.about_requested.emit())
         self.menu.addSeparator()
         self.quit_action = self.menu.addAction('退出')
         self.quit_action.triggered.connect(lambda: self.quit_requested.emit())
@@ -149,6 +161,15 @@ class TrayIcon(QObject):
         self.connect_action.setEnabled(can_connect and not capturing)
         self.disconnect_action.setVisible(capturing)
         self.disconnect_action.setEnabled(capturing)
+
+    def set_update(self, text=None, *, enabled=False, visible=True):
+        """Show the state-dependent update action; ``text=None`` hides it."""
+        if text is None:
+            self.update_action.setVisible(False)
+            return
+        self.update_action.setText(text)
+        self.update_action.setEnabled(enabled)
+        self.update_action.setVisible(visible)
 
     def show_hint(self):
         """One-shot balloon: the window moved to the tray. True when shown."""
