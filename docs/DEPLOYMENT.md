@@ -141,11 +141,13 @@ scripts/prod-down.sh --drain --timeout 600
 
 ### 7.4 官网与 Prompt Studio
 
-内网 DNS `meetingadvisor.nioint.com` 指向官网服务器 `10.114.64.190`。在该服务器通过 `scripts/prompt-studio-up.sh` 部署 Studio（已有 `scripts/prompt-studio.env` 时，确认 `PROMPT_STUDIO_HOST=127.0.0.1`），再执行 `scripts/official-site-up.sh`。官网脚本发布静态文件到 `/var/www/meetingadvisor`，安装 `meetingadvisor-public-stats.service`/`.timer`，维护 `meetingadvisor-official` nginx 配置，不重启 Studio 或生产服务。若 Studio 改了端口，执行官网脚本时传入相同的 `PROMPT_STUDIO_PORT`。
+内网 DNS `meetingadvisor.nioint.com` 指向官网服务器 `10.114.64.190`。在该服务器通过 `scripts/prompt-studio-up.sh` 部署 Studio（已有 `scripts/prompt-studio.env` 时，确认 `PROMPT_STUDIO_HOST=127.0.0.1`），再执行 `scripts/official-site-up.sh`。官网脚本发布静态文件到 `/var/www/meetingadvisor`，安装 `meetingadvisor-public-stats` 与 `meetingadvisor-download-stats` 两组 service/timer，维护 `meetingadvisor-official` nginx 配置，不重启 Studio 或生产服务。若 Studio 改了端口，执行官网脚本时传入相同的 `PROMPT_STUDIO_PORT`。
 
 官网统计由 Prod advisor 的只读 `/public-stats` 提供；`prod-up.sh` 生成的 nginx 规则只允许 `10.114.64.190` 访问，无 token。官网服务器的 systemd timer 每 30 分钟以 `www-data` 拉取一次，原子写入 `/var/www/meetingadvisor/stats/stats.json`；失败保留上一份，页面无数据时显示「—」。口径、隐私边界与回滚见[公开统计方案](plans/PUBLIC_STATS.md)。
 
-验收：打开 `http://meetingadvisor.nioint.com/` 检查页面和静态资源，打开 `http://meetingadvisor.nioint.com/prompt-studio/` 检查页面、`/prompt-studio/api/health` 和重放；在官网服务器执行 `curl -sS http://meetingadvisor-admin.nioint.com/public-stats`、`systemctl status meetingadvisor-public-stats.timer`，并确认 `/stats/stats.json` 可访问。详见 [Studio 反代说明](plans/PROMPT_STUDIO_REVERSE_PROXY.md)。
+客户端累计下载数由官网服务器调用 GitHub Releases API 获取，只统计稳定 release 的 macOS ZIP / Windows EXE 安装包；需要预先在 `/etc/meetingadvisor/github-token` 放置只读 fine-grained PAT，必要时用 `/etc/meetingadvisor/download-stats.env` 配置 `HTTPS_PROXY`。结果写入 `/var/www/meetingadvisor/stats/downloads.json`。复现步骤、口径与回滚见[下载统计方案](plans/DOWNLOAD_STATS.md)。
+
+验收：打开 `http://meetingadvisor.nioint.com/` 检查页面和静态资源，打开 `http://meetingadvisor.nioint.com/prompt-studio/` 检查页面、`/prompt-studio/api/health` 和重放；在官网服务器执行 `curl -sS http://meetingadvisor-admin.nioint.com/public-stats`、`systemctl status meetingadvisor-public-stats.timer meetingadvisor-download-stats.timer`，并确认 `/stats/stats.json`、`/stats/downloads.json` 可访问。详见 [Studio 反代说明](plans/PROMPT_STUDIO_REVERSE_PROXY.md)。
 
 
 ## Bot 对话改版部署补充（2026-11-30）

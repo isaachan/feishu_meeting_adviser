@@ -54,6 +54,15 @@ const statFields = [
   ['suggestions', 'stat-suggestions'],
 ];
 
+function renderAsOf(id, generatedAt) {
+  const generated = new Date(generatedAt);
+  if (Number.isNaN(generated.getTime())) return;
+  const label = new Intl.DateTimeFormat('zh-CN', {
+    month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
+  }).format(generated);
+  byId(id).textContent = `数据截至 ${label}`;
+}
+
 function renderStats(data) {
   if (data.schema !== 1) return false;
   const valid = statFields.every(([key]) => Number.isInteger(data[key]) && data[key] >= 0);
@@ -61,13 +70,7 @@ function renderStats(data) {
   statFields.forEach(([key, id]) => {
     byId(id).textContent = new Intl.NumberFormat('zh-CN').format(data[key]);
   });
-  const generated = new Date(data.generated_at);
-  if (!Number.isNaN(generated.getTime())) {
-    const label = new Intl.DateTimeFormat('zh-CN', {
-      month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
-    }).format(generated);
-    byId('stats-as-of').textContent = `数据截至 ${label}`;
-  }
+  renderAsOf('stats-as-of', data.generated_at);
   return true;
 }
 
@@ -81,7 +84,27 @@ async function loadStats() {
   }
 }
 
+function renderDownloads(data) {
+  if (data.schema !== 1) return false;
+  if (!Number.isInteger(data.downloads) || data.downloads < 0) return false;
+  if (typeof data.generated_at !== 'string') return false;
+  byId('stat-downloads').textContent = new Intl.NumberFormat('zh-CN').format(data.downloads);
+  renderAsOf('downloads-as-of', data.generated_at);
+  return true;
+}
+
+async function loadDownloads() {
+  try {
+    const response = await fetch('./stats/downloads.json', { cache: 'no-store' });
+    if (!response.ok) return;
+    renderDownloads(await response.json());
+  } catch {
+    // Keep the em dash and the "暂未公开" label.
+  }
+}
+
 loadStats();
+loadDownloads();
 
 const navLinks = [...document.querySelectorAll('.navlinks a')];
 const navSections = navLinks.map((link) => byId(link.hash.slice(1)));
