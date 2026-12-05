@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""Fetch desktop-client download counts from GitHub Releases.
+"""Fetch desktop-client download stats and latest release links.
 
 Runs on the official-site server. Counts stable release installer assets only;
-``latest.json``, source archives and prerelease/draft assets are ignored. A
-GitHub token is supplied by systemd as a credential file, and the previous
-output is kept whenever the fetch fails.
+``latest.json``, source archives and prerelease/draft assets are ignored. The
+same GitHub response supplies the newest stable release's platform download
+URLs. A GitHub token is supplied by systemd as a credential file, and the
+previous output is kept whenever the fetch fails.
 """
 import argparse
 import json
 import os
+import re
 import sys
 import urllib.request
 from datetime import UTC, datetime
@@ -21,6 +23,15 @@ DEFAULT_API_URL = (
 )
 MAX_PAGE_BYTES = 8_000_000
 DEFAULT_TIMEOUT_S = 20.0
+TAG_PREFIX = 'gui-v'
+DOWNLOAD_URL_PREFIX = (
+    'https://github.com/isaachan/meetingadvisor-client/releases/download/'
+)
+VERSION_RE = re.compile(r'\d+\.\d+\.\d+\Z')
+INSTALLERS = (
+    ('macos-arm64', 'MeetingAdvisor-macos-arm64-', '.zip'),
+    ('windows-x64', 'MeetingAdvisor-windows-x64-', '.exe'),
+)
 
 
 def _token_file(explicit):
@@ -93,6 +104,66 @@ def _is_installer(name):
         and name.endswith(('.zip', '.exe'))
 
 
+def _release_sort_key(release):
+    value = release.get('created_at') or release.get('published_at')
+    return value if isinstance(value, str) else ''
+
+
+def _latest_stable_release(releases):
+    stable = [
+        release for release in releases
+        if not release.get('draft') and not release.get('prerelease')
+    ]
+    return max(stable, key=_release_sort_key) if stable else None
+
+
+def _release_version(release):
+    tag = release.get('tag_name')
+    if not isinstance(tag, str) or not tag.startswith(TAG_PREFIX):
+        raise ValueError(f'invalid latest release tag {tag!r}')
+    version = tag[len(TAG_PREFIX):]
+    if not VERSION_RE.fullmatch(version):
+        raise ValueError(f'invalid latest release version {version!r}')
+    return version
+
+
+def _asset_summary(asset):
+    name = asset.get('name')
+    if not _is_installer(name):
+        return None
+    url = asset.get('browser_download_url')
+    if not isinstance(url, str) or not url.startswith(DOWNLOAD_URL_PREFIX):
+        raise ValueError(f'invalid download URL for {name!r}')
+    return {'name': name, 'url': url}
+
+
+def _release_summary(release):
+    version = _release_version(release)
+    assets = release.get('assets')
+    if not isinstance(assets, list):
+        raise TypeError('GitHub release assets must be a list')
+    selected = {}
+    for platform, prefix, suffix in INSTALLERS:
+        for asset in assets:
+            if not isinstance(asset, dict):
+                raise TypeError('GitHub asset must be an object')
+            name = asset.get('name')
+            if isinstance(name, str) and name.startswith(prefix) \
+                    and name.endswith(suffix):
+                selected[platform] = _asset_summary(asset)
+                break
+    summary = {
+        'version': version,
+        'tag': release.get('tag_name'),
+        'assets': selected,
+    }
+    for key in ('published_at', 'html_url'):
+        value = release.get(key)
+        if isinstance(value, str):
+            summary['notes_url' if key == 'html_url' else key] = value
+    return summary
+
+
 def summarize(releases):
     total = 0
     for release in releases:
@@ -115,7 +186,11 @@ def summarize(releases):
             total += count
     generated_at = datetime.now(UTC).isoformat(
         timespec='seconds').replace('+00:00', 'Z')
-    return {'schema': 1, 'generated_at': generated_at, 'downloads': total}
+    payload = {'schema': 1, 'generated_at': generated_at, 'downloads': total}
+    latest = _latest_stable_release(releases)
+    if latest is not None:
+        payload['release'] = _release_summary(latest)
+    return payload
 
 
 def main(argv=None):
@@ -135,8 +210,10 @@ def main(argv=None):
     except Exception as exc:  # noqa: BLE001 - CLI boundary; never print the token
         print(f'download stats fetch failed: {exc}', file=sys.stderr)
         return 1
-    print('download stats updated: downloads={downloads} '
-          'generated_at={generated_at}'.format(**payload))
+    release = payload.get('release')
+    version = release.get('version', 'none') if isinstance(release, dict) else 'none'
+    print('download stats updated: downloads={downloads} release={version} '
+          'generated_at={generated_at}'.format(version=version, **payload))
     return 0
 
 

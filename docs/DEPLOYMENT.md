@@ -145,7 +145,7 @@ scripts/prod-down.sh --drain --timeout 600
 
 官网统计由 Prod advisor 的只读 `/public-stats` 提供；`prod-up.sh` 生成的 nginx 规则只允许 `10.114.64.190` 访问，无 token。官网服务器的 systemd timer 每 30 分钟以 `www-data` 拉取一次，原子写入 `/var/www/meetingadvisor/stats/stats.json`；失败保留上一份，页面无数据时显示「—」。口径、隐私边界与回滚见[公开统计方案](plans/PUBLIC_STATS.md)。
 
-客户端累计下载数由官网服务器调用 GitHub Releases API 获取，只统计稳定 release 的 macOS ZIP / Windows EXE 安装包；需要预先在 `/etc/meetingadvisor/github-token` 放置只读 fine-grained PAT，必要时用 `/etc/meetingadvisor/download-stats.env` 配置 `HTTPS_PROXY`。结果写入 `/var/www/meetingadvisor/stats/downloads.json`。复现步骤、口径与回滚见[下载统计方案](plans/DOWNLOAD_STATS.md)。
+客户端下载区由官网服务器调用 GitHub Releases API 获取，每 5 分钟刷新一次：汇总稳定 release 的 macOS ZIP / Windows EXE 安装包下载数，并选取最新稳定版的真实下载链接；需要预先在 `/etc/meetingadvisor/github-token` 放置只读 fine-grained PAT，必要时用 `/etc/meetingadvisor/download-stats.env` 配置 `HTTPS_PROXY`。结果写入 `/var/www/meetingadvisor/stats/downloads.json`，页面用同源 JSON 更新下载数、版本号和平台按钮。复现步骤、口径与回滚见[下载统计方案](plans/DOWNLOAD_STATS.md)。
 
 验收：打开 `http://meetingadvisor.nioint.com/` 检查页面和静态资源，打开 `http://meetingadvisor.nioint.com/prompt-studio/` 检查页面、`/prompt-studio/api/health` 和重放；在官网服务器执行 `curl -sS http://meetingadvisor-admin.nioint.com/public-stats`、`systemctl status meetingadvisor-public-stats.timer meetingadvisor-download-stats.timer`，并确认 `/stats/stats.json`、`/stats/downloads.json` 可访问。详见 [Studio 反代说明](plans/PROMPT_STUDIO_REVERSE_PROXY.md)。
 

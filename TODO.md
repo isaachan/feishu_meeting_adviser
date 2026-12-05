@@ -18,8 +18,8 @@
 
 - [x] **T25 · GUI 自动版本检查与升级（推荐 + 强制）**（2026-12-04 立项并实现，待真机与生产验收）：GUI 客户端检查 GitHub Releases 上的新版本并自更新；推荐升级由用户选时机，强制升级由 advisor 校验 `X-Client-Version`、拒绝低于 `min_supported` 的客户端硬保证；macOS 构建改用稳定自签证书，升级后保留 TCC 授权。已完成 A–E 全部实现与 F1–F3/F5 自动化验证；F4 真机（macOS 自更新、Windows 三步替换）待执行。决策、方案、任务拆解见 [GUI_AUTO_UPDATE.md](docs/plans/GUI_AUTO_UPDATE.md)。
 
-- [ ] **T22 · 官网接入桌面客户端下载**：为 macOS ZIP、Windows x64 EXE 接入正式发布产物，展示版本和平台要求，验证平台链接可用；目前官网仅展示平台及安装说明。
-- [x] **T23 · 官网接入客户端累计下载次数**（2026-12-05 实现，待生产部署验收）：[下载统计方案](docs/plans/DOWNLOAD_STATS.md)。官网服务器用只读 GitHub PAT 每 30 分钟拉取 `isaachan/meetingadvisor-client` 的稳定 release，汇总 macOS ZIP / Windows EXE 的 `download_count`，排除 `latest.json`、源码包和 prerelease；结果写入 `stats/downloads.json` 并只在官网显示总数。计数是资产下载次数而非独立用户；旧仓已删 release 不可恢复，从 `gui-v0.1.0` 起累计。
+- [x] **T22 · 官网接入桌面客户端下载**（2026-12-05 实现，待生产部署验收）：[下载统计方案](docs/plans/DOWNLOAD_STATS.md)。官网下载区从 GitHub Releases 的最新稳定版读取 macOS arm64 ZIP / Windows x64 EXE 直链，按钮默认回退到 release 页面；展示当前版本，某个平台资产缺失时该平台回退，不猜测文件名。
+- [x] **T23 · 官网接入客户端累计下载次数**（2026-12-05 实现，待生产部署验收）：[下载统计方案](docs/plans/DOWNLOAD_STATS.md)。官网服务器用只读 GitHub PAT 每 5 分钟拉取 `isaachan/meetingadvisor-client` 的 stable releases，同一份响应汇总 macOS ZIP / Windows EXE 的 `download_count` 并选出最新稳定版；结果写入 `stats/downloads.json`，排除 `latest.json`、源码包和 prerelease。计数是资产下载次数而非独立用户；旧仓已删 release 不可恢复，从 `gui-v0.1.0` 起累计。
 - [x] **T24 · 官网接入会参谋累计运行数据**（2026-12-04 实现，待生产部署验收）：[公开统计方案](docs/plans/PUBLIC_STATS.md)。Prod advisor 新增只读 `/public-stats`（仅官网 IP allowlist），官网服务器每 30 分钟拉取并展示参与会议、累计辅助时长、提出建议三项聚合值；页面在无数据时保留「—」。
 - [x] **T24.1 · 修复官网累计统计历史会话为 0**（2026-12-04）：历史迁移把 `last_audio_at` 回填为 `started_at`，导致只按 `last_audio_at > started_at` 过滤时历史会议全被排除。改为同时接受 `sources.acked_sequence > 0` 作为历史音频证据；连接过但未确认音频的静默会话仍排除。新增回归用例。
 - [x] **T24.2 · 官网统计包含 supervisor 会议**（2026-12-04）：生产 89 场已结束会议全部属于两个 supervisor 账号，原排除规则导致官网始终为 0。按用户确认移除 supervisor 过滤，所有有音频的真实会议计入；同步测试与隐私口径文档。

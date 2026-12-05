@@ -100,7 +100,7 @@ EOF
 
 cat >"$download_service" <<EOF
 [Unit]
-Description=Fetch meeting advisor desktop download stats
+Description=Fetch meeting advisor desktop download stats and latest release
 After=network-online.target
 Wants=network-online.target
 
@@ -123,10 +123,10 @@ EOF
 
 cat >"$download_timer" <<EOF
 [Unit]
-Description=Fetch meeting advisor desktop download stats every 30 minutes
+Description=Fetch meeting advisor desktop download stats every 5 minutes
 
 [Timer]
-OnCalendar=*:0/30
+OnCalendar=*:0/5
 Persistent=true
 AccuracySec=1min
 Unit=meetingadvisor-download-stats.service
@@ -161,5 +161,5 @@ fi
 if ! sudo systemctl start meetingadvisor-download-stats.service; then
   echo 'Warning: initial download stats fetch failed; check journalctl -u meetingadvisor-download-stats.service' >&2
 fi
-printf 'Official site: http://%s/\nPrompt Studio: http://%s/prompt-studio/\nPublic stats: http://%s/stats/stats.json\nDownload stats: http://%s/stats/downloads.json\n' \
-  "$SITE_HOST" "$SITE_HOST" "$SITE_HOST" "$SITE_HOST"
+printf 'Official site: http://%s/\nPrompt Studio: http://%s/prompt-studio/\nPublic stats: http://%s/stats/stats.json\nDownload stats: http://%s/stats/downloads.json\nDownloads: http://%s/#download\n' \
+  "$SITE_HOST" "$SITE_HOST" "$SITE_HOST" "$SITE_HOST" "$SITE_HOST"

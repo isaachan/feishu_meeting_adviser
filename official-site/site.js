@@ -53,6 +53,12 @@ const statFields = [
   ['minutes', 'stat-minutes'],
   ['suggestions', 'stat-suggestions'],
 ];
+const RELEASE_PAGE = 'https://github.com/isaachan/meetingadvisor-client/releases/latest';
+const RELEASE_ASSET_PREFIX = 'https://github.com/isaachan/meetingadvisor-client/releases/download/';
+const releaseTargets = [
+  ['macos-arm64', 'download-macos', 'macos-release'],
+  ['windows-x64', 'download-windows', 'windows-release'],
+];
 
 function renderAsOf(id, generatedAt) {
   const generated = new Date(generatedAt);
@@ -84,6 +90,26 @@ async function loadStats() {
   }
 }
 
+function renderRelease(data) {
+  const release = data.release;
+  if (!release || typeof release !== 'object' || Array.isArray(release)) return false;
+  if (typeof release.version !== 'string' || !/^\d+\.\d+\.\d+$/.test(release.version)) return false;
+  if (!release.assets || typeof release.assets !== 'object' || Array.isArray(release.assets)) return false;
+  releaseTargets.forEach(([key, linkId, statusId]) => {
+    const link = byId(linkId);
+    const status = byId(statusId);
+    const asset = release.assets[key];
+    if (asset && typeof asset.url === 'string' && asset.url.startsWith(RELEASE_ASSET_PREFIX)) {
+      link.href = asset.url;
+      status.textContent = `最新版 v${release.version}`;
+    } else {
+      link.href = RELEASE_PAGE;
+      status.textContent = '暂不可用，前往 GitHub 查看';
+    }
+  });
+  return true;
+}
+
 function renderDownloads(data) {
   if (data.schema !== 1) return false;
   if (!Number.isInteger(data.downloads) || data.downloads < 0) return false;
@@ -97,7 +123,9 @@ async function loadDownloads() {
   try {
     const response = await fetch('./stats/downloads.json', { cache: 'no-store' });
     if (!response.ok) return;
-    renderDownloads(await response.json());
+    const data = await response.json();
+    renderDownloads(data);
+    renderRelease(data);
   } catch {
     // Keep the em dash and the "暂未公开" label.
   }

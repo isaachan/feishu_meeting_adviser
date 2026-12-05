@@ -17,10 +17,27 @@ RELEASES = [
         'tag_name': 'gui-v0.1.0',
         'draft': False,
         'prerelease': False,
+        'created_at': '2026-12-05T01:00:00Z',
+        'published_at': '2026-12-05T01:20:11Z',
+        'html_url': 'https://github.com/isaachan/meetingadvisor-client/releases/tag/gui-v0.1.0',
         'assets': [
             {'name': 'latest.json', 'download_count': 4},
-            {'name': 'MeetingAdvisor-macos-arm64-v0.1.0.zip', 'download_count': 2},
-            {'name': 'MeetingAdvisor-windows-x64-v0.1.0.exe', 'download_count': 1},
+            {
+                'name': 'MeetingAdvisor-macos-arm64-v0.1.0.zip',
+                'download_count': 2,
+                'browser_download_url': (
+                    'https://github.com/isaachan/meetingadvisor-client/releases/'
+                    'download/gui-v0.1.0/MeetingAdvisor-macos-arm64-v0.1.0.zip'
+                ),
+            },
+            {
+                'name': 'MeetingAdvisor-windows-x64-v0.1.0.exe',
+                'download_count': 1,
+                'browser_download_url': (
+                    'https://github.com/isaachan/meetingadvisor-client/releases/'
+                    'download/gui-v0.1.0/MeetingAdvisor-windows-x64-v0.1.0.exe'
+                ),
+            },
             {'name': 'checksums.txt', 'download_count': 99},
         ],
     },
@@ -28,6 +45,7 @@ RELEASES = [
         'tag_name': 'gui-v0.2.0-rc',
         'draft': False,
         'prerelease': True,
+        'created_at': '2026-12-06T01:00:00Z',
         'assets': [
             {'name': 'MeetingAdvisor-macos-arm64-v0.2.0.zip', 'download_count': 100},
         ],
@@ -36,11 +54,39 @@ RELEASES = [
         'tag_name': 'gui-v0.2.0',
         'draft': True,
         'prerelease': False,
+        'created_at': '2026-12-07T01:00:00Z',
         'assets': [
             {'name': 'MeetingAdvisor-windows-x64-v0.2.0.exe', 'download_count': 100},
         ],
     },
 ]
+
+STABLE_V2 = {
+    'tag_name': 'gui-v0.2.0',
+    'draft': False,
+    'prerelease': False,
+    'created_at': '2026-12-07T01:00:00Z',
+    'published_at': '2026-12-07T01:20:11Z',
+    'html_url': 'https://github.com/isaachan/meetingadvisor-client/releases/tag/gui-v0.2.0',
+    'assets': [
+        {
+            'name': 'MeetingAdvisor-macos-arm64-v0.2.0.zip',
+            'download_count': 10,
+            'browser_download_url': (
+                'https://github.com/isaachan/meetingadvisor-client/releases/'
+                'download/gui-v0.2.0/MeetingAdvisor-macos-arm64-v0.2.0.zip'
+            ),
+        },
+        {
+            'name': 'MeetingAdvisor-windows-x64-v0.2.0.exe',
+            'download_count': 20,
+            'browser_download_url': (
+                'https://github.com/isaachan/meetingadvisor-client/releases/'
+                'download/gui-v0.2.0/MeetingAdvisor-windows-x64-v0.2.0.exe'
+            ),
+        },
+    ],
+}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -91,6 +137,53 @@ class DownloadStatsTests(unittest.TestCase):
         self.assertEqual(payload['schema'], 1)
         self.assertEqual(payload['downloads'], 3)
         self.assertTrue(payload['generated_at'].endswith('Z'))
+        release = payload['release']
+        self.assertEqual(release['version'], '0.1.0')
+        self.assertEqual(release['tag'], 'gui-v0.1.0')
+        self.assertEqual(release['published_at'], '2026-12-05T01:20:11Z')
+        self.assertEqual(release['notes_url'], RELEASES[0]['html_url'])
+        self.assertEqual(
+            release['assets']['macos-arm64']['url'],
+            RELEASES[0]['assets'][1]['browser_download_url'],
+        )
+        self.assertEqual(
+            release['assets']['windows-x64']['name'],
+            'MeetingAdvisor-windows-x64-v0.1.0.exe',
+        )
+
+    def test_latest_stable_release_ignores_prerelease_and_draft(self):
+        payload = puller.summarize([STABLE_V2, *RELEASES])
+        self.assertEqual(payload['release']['version'], '0.2.0')
+        self.assertEqual(payload['downloads'], 33)
+        self.assertEqual(
+            payload['release']['assets']['macos-arm64']['url'],
+            STABLE_V2['assets'][0]['browser_download_url'],
+        )
+
+    def test_release_omits_missing_platform(self):
+        release = {
+            **RELEASES[0],
+            'assets': [RELEASES[0]['assets'][1]],
+        }
+        payload = puller.summarize([release])
+        self.assertEqual(set(payload['release']['assets']), {'macos-arm64'})
+
+    def test_no_stable_release_omits_release(self):
+        payload = puller.summarize(RELEASES[1:])
+        self.assertNotIn('release', payload)
+        self.assertEqual(payload['downloads'], 0)
+
+    def test_release_rejects_invalid_download_url(self):
+        release = {
+            **RELEASES[0],
+            'assets': [{
+                'name': 'MeetingAdvisor-macos-arm64-v0.1.0.zip',
+                'download_count': 0,
+                'browser_download_url': 'https://example.com/client.zip',
+            }],
+        }
+        with self.assertRaisesRegex(ValueError, 'download URL'):
+            puller.summarize([release])
 
     def test_fetch_follows_link_and_sends_token(self):
         server, base = self.serve()
@@ -115,7 +208,9 @@ class DownloadStatsTests(unittest.TestCase):
                 '--output', str(self.output),
             ])
         self.assertEqual(code, 0)
-        self.assertEqual(json.loads(self.output.read_text())['downloads'], 3)
+        payload = json.loads(self.output.read_text())
+        self.assertEqual(payload['downloads'], 3)
+        self.assertEqual(payload['release']['version'], '0.1.0')
         self.assertEqual(stat.S_IMODE(self.output.stat().st_mode), 0o644)
 
     def test_failure_keeps_previous_file(self):
